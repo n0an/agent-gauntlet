@@ -1,0 +1,11 @@
+{
+  "name": "agent-gauntlet",
+  "description": "Uncle Bob-style agent pipeline: specifier → coder → cleaner → hardener, each stage in a fresh context, looped against deterministic quality gates (complexity, coverage, mutation testing).",
+  "version": "0.1.0",
+  "author": {
+    "name": "Anton Novoselov",
+    "url": "https://github.com/n0an"
+  },
+  "homepage": "https://github.com/n0an/agent-gauntlet",
+  "keywords": ["agents", "quality-gates", "mutation-testing", "gherkin", "swift", "tdd"]
+}

@@ -1,0 +1,20 @@
+# Muter (mutation testing) config template for an SPM module.
+# Copy into Modules/<Module>/muter.conf.yml, then run `muter` from that directory.
+#
+# Install: brew install muter-mutation-testing/formulae/muter
+# Docs:    https://github.com/muter-mutation-testing/muter
+#
+# NOTE: if muter's config schema has drifted, run `muter init` inside the module
+# and merge — treat this file as intent, not gospel.
+#
+# Inner-loop usage (scoped to the story's diff — much faster):
+#   muter --files-to-mutate Sources/<Module>/ChangedFile.swift
+# Full-module runs are for scheduled deep passes, not every story.
+
+executable: /usr/bin/swift
+arguments:
+  - test
+excludeList:
+  - Tests
+  - .build
+  - Mocks

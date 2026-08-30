@@ -1,0 +1,37 @@
+# Gauntlet-only SwiftLint config — used by scripts/gauntlet/crap-gate.sh.
+# Deliberately NOT a repo-wide .swiftlint.yml: these gates apply to gauntlet-produced
+# code without declaring war on the existing codebase.
+#
+# Thresholds are Uncle Bob's agent-calibrated values: agents handle more complexity
+# than humans (perfect short-term memory), so warn at 6, hard-fail at 8.
+
+only_rules:
+  - cyclomatic_complexity
+  - function_body_length
+  - type_body_length
+  - file_length
+  - large_tuple
+  - nesting
+
+cyclomatic_complexity:
+  warning: 6
+  error: 8
+  ignores_case_statements: true
+
+function_body_length:
+  warning: 60
+  error: 100
+
+type_body_length:
+  warning: 300
+  error: 500
+
+file_length:
+  warning: 500
+  error: 800
+
+nesting:
+  type_level:
+    warning: 2
+  function_level:
+    warning: 3
