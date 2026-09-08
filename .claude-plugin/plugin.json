@@ -1,11 +1,18 @@
 {
   "name": "agent-gauntlet",
-  "description": "Uncle Bob-style agent pipeline: specifier → coder → cleaner → hardener, each stage in a fresh context, looped against deterministic quality gates (complexity, coverage, mutation testing).",
+  "description": "Multi-stage agent pipeline for feature development with deterministic quality gates: a specifier writes Gherkin acceptance criteria, a coder implements to green tests, a cleaner refactors until a complexity + coverage gate passes, a hardener kills surviving mutants via mutation testing",
   "version": "0.1.0",
   "author": {
     "name": "Anton Novoselov",
     "url": "https://github.com/n0an"
   },
-  "homepage": "https://github.com/n0an/agent-gauntlet",
-  "keywords": ["agents", "quality-gates", "mutation-testing", "gherkin", "swift", "tdd"]
+  "license": "MIT",
+  "repository": "https://github.com/n0an/agent-gauntlet",
+  "agents": [
+    "./skills/agent-gauntlet/stages/specifier.md",
+    "./skills/agent-gauntlet/stages/coder.md",
+    "./skills/agent-gauntlet/stages/cleaner.md",
+    "./skills/agent-gauntlet/stages/hardener.md",
+    "./skills/agent-gauntlet/stages/qa.md"
+  ]
 }

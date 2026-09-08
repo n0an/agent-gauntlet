@@ -1,4 +1,4 @@
-# Gauntlet-only SwiftLint config — used by scripts/gauntlet/crap-gate.sh.
+# Gauntlet-only SwiftLint config - used by scripts/gauntlet/crap-gate.sh.
 # Deliberately NOT a repo-wide .swiftlint.yml: these gates apply to gauntlet-produced
 # code without declaring war on the existing codebase.
 #

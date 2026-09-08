@@ -35,7 +35,7 @@ fi
 echo "== [2/2] Coverage gate (floor ${COV_FLOOR}%): $MODULE =="
 cd "$MODULE_DIR"
 if ! xcrun swift test --enable-code-coverage >/tmp/gauntlet-test-$MODULE.log 2>&1; then
-  echo "COVERAGE GATE: FAILED — tests are red. Tail of log:"
+  echo "COVERAGE GATE: FAILED - tests are red. Tail of log:"
   tail -20 /tmp/gauntlet-test-$MODULE.log
   exit 1
 fi
@@ -44,7 +44,7 @@ BIN=$(find .build -name "${MODULE}PackageTests" -type f -path "*MacOS*" | head -
 [ -z "$BIN" ] && BIN=$(find .build -name "${MODULE}PackageTests" -type f | head -1)
 PROF=$(find .build -name "default.profdata" | head -1)
 if [ -z "$BIN" ] || [ -z "$PROF" ]; then
-  echo "COVERAGE GATE: FAILED — could not locate test binary or profdata under .build"
+  echo "COVERAGE GATE: FAILED - could not locate test binary or profdata under .build"
   exit 2
 fi
 

@@ -1,0 +1,8 @@
+interface:
+  display_name: "Agent Gauntlet"
+  short_description: "Runs a story through staged agents behind deterministic quality gates."
+  brand_color: "#5cb85c"
+  default_prompt: "Use $agent-gauntlet to run this story through the pipeline: specify, code, clean, harden."
+
+policy:
+  allow_implicit_invocation: true
