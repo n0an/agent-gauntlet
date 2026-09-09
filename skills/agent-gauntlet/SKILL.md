@@ -1,10 +1,10 @@
 ---
 name: agent-gauntlet
-description: Multi-stage agent pipeline for feature development with deterministic quality gates - a specifier writes Gherkin acceptance criteria, a coder implements to green tests, a cleaner refactors until a complexity+coverage gate passes, a hardener kills surviving mutants via mutation testing. Use when implementing a user story with verifiable quality, when asked to "run the gauntlet", or when setting up quality gates for agent-written code.
+description: Multi-stage agent pipeline for feature development with deterministic quality gates - a specifier writes Gherkin acceptance criteria, a coder implements to green tests, a cleaner drives every function under a per-function CRAP threshold, a hardener kills surviving mutants via mutation testing. Use when implementing a user story with verifiable quality, when asked to "run the gauntlet", or when setting up quality gates for agent-written code.
 license: MIT
 metadata:
   author: Anton Novoselov
-  version: "0.1"
+  version: "0.2"
 ---
 
 # The Agent Gauntlet
@@ -27,7 +27,7 @@ Run each stage as a separate subagent/session. Full stage prompts live in `stage
 
 1. **specifier** - story text → `features/<slug>.feature` (3-7 Given/When/Then scenarios, user-observable only, no implementation terms) + `features/<slug>.qa.md` (numbered manual QA steps). Never writes code.
 2. **coder** - feature file → unit tests + implementation until green. May not edit the feature file; if the spec is unimplementable, it stops and reports. No refactoring of surrounding code.
-3. **cleaner** - changed files → refactor until the complexity+coverage gate passes. Behavior frozen: structure changes only, tests stay green, assertions never weakened.
+3. **cleaner** - changed files → tests or refactors until every function is under the CRAP threshold. Behavior frozen: structure changes only, tests stay green, assertions never weakened.
 4. **hardener** - changed modules → mutation testing scoped to the diff; write/strengthen tests until zero unjustified surviving mutants. Never weakens production code; waivers require one-line justification each.
 5. **qa** (phase 2, optional) - QA procedure → executable UI check with screenshot evidence, PASS/FAIL per scenario.
 
@@ -35,31 +35,37 @@ Pipeline rules: stages run sequentially; a failing stage stops the pipeline (no 
 
 ## The deterministic gates
 
-| Gate | Tool (Swift reference) | Stage | Threshold |
+| Gate | Tool | Stage | Threshold |
 |---|---|---|---|
 | Tests green | `swift test` / project test cmd | coder | 100% pass |
-| Cyclomatic complexity | SwiftLint (`swiftlint-gauntlet.yml`) | cleaner | warn 6, fail 8 |
-| Line coverage | llvm-cov via `crap-gate.sh` | cleaner | floor 70% (tune per module) |
+| CRAP per function | lizard + coverage export, joined by `crap.py` via `crap-gate.sh` | cleaner | 6 (`GAUNTLET_CRAP_THRESHOLD`) |
+| Module line coverage | llvm-cov totals, SPM mode only | cleaner | floor 70% (`GAUNTLET_COV_FLOOR`, 0 disables) |
+| Structure (optional) | SwiftLint `swiftlint-gauntlet.yml`, when installed | cleaner | body 100 lines, nesting 3 |
 | Mutation score | muter, diff-scoped | hardener | zero unjustified survivors |
 
-Thresholds are Uncle Bob's agent-calibrated values: agents handle more complexity than humans (perfect short-term memory), so the complexity gate warns at 6 and hard-fails at 8. Adjust *thresholds* for agents, keep *values*; don't impose human *disciplines* (no strict TDD choreography).
+CRAP = `complexity^2 * (1 - coverage)^3 + complexity`, per function. At full coverage a function scores exactly its complexity, so a threshold of 6 means "at most six paths, all of them tested". Uncoverage is cubed: complexity 12 at 0% scores 156. That is what makes it a change-risk gate rather than two disconnected numbers - a module-level coverage floor lets an untested complex function hide behind well-covered neighbours; the per-function score does not.
+
+Thresholds are Uncle Bob's agent-calibrated values: he held humans to CRAP 4 and gives agents 6 (perfect short-term memory handles more complexity), and is trying 8. Adjust *thresholds* for agents, keep *values*; don't impose human *disciplines* (no strict TDD choreography).
 
 ### Other stacks
 
-The gate concept is stack-agnostic; swap tools:
+Complexity is lizard in every stack (27 languages, pure Python, auto-installed into `.crap/venv`). Coverage is whatever the repo already exports; hand it to the gate:
 
-- Complexity: ESLint `complexity` rule, ruff/radon (Python), detekt (Kotlin), clippy (Rust)
-- Coverage: c8/istanbul, coverage.py, JaCoCo, cargo-llvm-cov
-- Mutation: Stryker (JS/TS/C#), mutmut (Python), PIT (JVM), cargo-mutants (Rust)
+```bash
+scripts/gauntlet/crap-gate.sh --lcov coverage/lcov.info src        # c8/nyc/jest/vitest, coverage.py lcov, gcov
+scripts/gauntlet/crap-gate.sh --cobertura build/coverage.xml src   # JaCoCo, .NET, coverage.py xml
+```
 
-Keep the shape: one script, hard exit code, run in a loop until green.
+Mutation stays per stack: Stryker (JS/TS/C#), mutmut (Python), PIT (JVM), cargo-mutants (Rust). Keep the shape: one script, hard exit code, run in a loop until green.
 
-## Setup (Swift/SPM reference implementation)
+## Setup
 
-1. Copy `scripts/` from this skill into the target project as `scripts/gauntlet/` (the gate script expects to live at `<repo-root>/scripts/gauntlet/`).
-2. Install tools on the macOS host: `brew install swiftlint` and `brew install muter-mutation-testing/formulae/muter` (Xcode toolchain assumed).
-3. Gate a module: `scripts/gauntlet/crap-gate.sh <ModuleName>` - env overrides: `GAUNTLET_MODULES_DIR` (default `Modules`), `GAUNTLET_COV_FLOOR` (default 70).
+1. Copy `scripts/` from this skill into the target project as `scripts/gauntlet/` (the gate script expects to live at `<repo-root>/scripts/gauntlet/` and finds `crap.py` next to itself). Add `.crap/` to `.gitignore`; the gate keeps its venv and exports there.
+2. Swift/SPM: Xcode or a Linux swift toolchain. Optional: `brew install swiftlint` (structure rules) and `brew install muter-mutation-testing/formulae/muter` (hardener).
+3. Gate a module: `scripts/gauntlet/crap-gate.sh <ModuleName>` runs lizard, `swift test --enable-code-coverage`, `llvm-cov export` (never `--summary-only`, it strips per-function data) and the scorer. Env: `GAUNTLET_MODULES_DIR` (default `Modules`), `GAUNTLET_CRAP_THRESHOLD` (6), `GAUNTLET_COV_FLOOR` (70).
 4. Mutation config: copy `muter.conf.template.yml` into the module as `muter.conf.yml`; inner loop uses `muter --files-to-mutate <changed files>`.
+
+Exit codes: 0 passed, 1 something over threshold, 2 could not measure (missing sources, red tests, no coverage export). A function flagged `not in the coverage report` means the test run never loaded that file - a build problem, not a testing gap.
 
 ## Practical notes
 

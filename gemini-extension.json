@@ -1,5 +1,5 @@
 {
   "name": "agent-gauntlet",
-  "version": "0.1.0",
-  "description": "Multi-stage agent pipeline for feature development with deterministic quality gates: a specifier writes Gherkin acceptance criteria, a coder implements to green tests, a cleaner refactors until a complexity + coverage gate passes, a hardener kills surviving mutants via mutation testing"
+  "version": "0.2.0",
+  "description": "Multi-stage agent pipeline for feature development with deterministic quality gates: a specifier writes Gherkin acceptance criteria, a coder implements to green tests, a cleaner drives every function under a per-function CRAP threshold (complexity^2 * (1 - coverage)^3 + complexity), a hardener kills surviving mutants via mutation testing"
 }

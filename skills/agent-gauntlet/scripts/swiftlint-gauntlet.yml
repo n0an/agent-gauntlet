@@ -1,22 +1,17 @@
-# Gauntlet-only SwiftLint config - used by scripts/gauntlet/crap-gate.sh.
-# Deliberately NOT a repo-wide .swiftlint.yml: these gates apply to gauntlet-produced
-# code without declaring war on the existing codebase.
+# Gauntlet-only SwiftLint config - optional structure rules run by crap-gate.sh when
+# swiftlint is installed. Deliberately NOT a repo-wide .swiftlint.yml: these gates apply
+# to gauntlet-produced code without declaring war on the existing codebase.
 #
-# Thresholds are Uncle Bob's agent-calibrated values: agents handle more complexity
-# than humans (perfect short-term memory), so warn at 6, hard-fail at 8.
+# Cyclomatic complexity is not listed here on purpose: crap.py scores it per function
+# together with coverage, and SwiftLint's count (case statements ignored) would disagree
+# with lizard's. One complexity number per pipeline.
 
 only_rules:
-  - cyclomatic_complexity
   - function_body_length
   - type_body_length
   - file_length
   - large_tuple
   - nesting
-
-cyclomatic_complexity:
-  warning: 6
-  error: 8
-  ignores_case_statements: true
 
 function_body_length:
   warning: 60

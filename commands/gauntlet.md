@@ -8,7 +8,7 @@ Execute the stages **sequentially** - each stage's output is the next stage's in
 
 1. **specify** - launch the `specifier` subagent with the story text. It writes `features/<slug>.feature` + `features/<slug>.qa.md`. Wait for the file paths.
 2. **code** - launch the `coder` subagent, pointing it at the .feature file. Wait for its report: changed files + green tests. If it reports the spec is unimplementable, stop and surface that to the user.
-3. **clean** - launch the `cleaner` subagent with the list of changed modules/files. It must end with the complexity+coverage gate (`scripts/gauntlet/crap-gate.sh` or the project's equivalent) passing and tests green.
+3. **clean** - launch the `cleaner` subagent with the list of changed modules/files. It must end with the CRAP gate (`scripts/gauntlet/crap-gate.sh <Module>` or `crap-gate.sh --lcov/--cobertura <coverage> <src>`) passing and tests green.
 4. **harden** - launch the `hardener` subagent for the changed module(s). It must end with zero unjustified surviving mutants in the diff scope.
 5. Report to the user: one summary per stage (spec scenarios, files changed, gate before/after, mutation score + waivers), total wall time, and anything a stage flagged for human judgment (design findings, waived mutants, spec ambiguities).
 

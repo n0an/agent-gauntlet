@@ -3,8 +3,10 @@
 <p align="center">
     <img src="https://img.shields.io/badge/pipeline-5%20stages-2d7ff9.svg" alt="5 stages" />
     <img src="https://img.shields.io/badge/gates-deterministic-5cb85c.svg" alt="Deterministic gates" />
-    <img src="https://img.shields.io/badge/reference%20gates-Swift%20%2F%20SPM-F05138.svg" alt="Swift / SPM reference gates" />
-    <img src="https://img.shields.io/badge/version-0.1.0-blueviolet.svg" alt="Version 0.1.0" />
+    <img src="https://img.shields.io/badge/metric-CRAP-e8590c.svg" alt="CRAP metric" />
+    <img src="https://img.shields.io/badge/complexity-lizard-5cb85c.svg" alt="lizard complexity" />
+    <img src="https://img.shields.io/badge/coverage-lcov%20%7C%20Cobertura%20%7C%20llvm--cov-F05138.svg" alt="lcov, Cobertura, llvm-cov" />
+    <img src="https://img.shields.io/badge/version-0.2.0-blueviolet.svg" alt="Version 0.2.0" />
     <img src="https://img.shields.io/badge/license-MIT-lightgrey.svg" alt="MIT License" />
     <a href="https://agentskills.io/home">
         <img src="https://img.shields.io/badge/Agent%20Skills-Compatible-purple.svg" alt="Agent Skills Compatible" />
@@ -13,7 +15,7 @@
 
 > **⚙️ Don't stuff quality rules into prompts - wrap the agent in deterministic gates.** Based on Robert C. Martin's (Uncle Bob) description of how he codes with agents ([interview, 2026](https://www.youtube.com/live/zcLPGC-tvgk)).
 
-An agent skill that helps AI coding agents like Claude Code, Codex, Cursor, and Gemini take a user story through a staged pipeline - specify, code, clean, harden - where every stage runs in a fresh context and loops against a hard gate (cyclomatic complexity, coverage floor, mutation score) until the numbers pass.
+An agent skill that helps AI coding agents like Claude Code, Codex, Cursor, and Gemini take a user story through a staged pipeline - specify, code, clean, harden - where every stage runs in a fresh context and loops against a hard gate (per-function CRAP score, mutation score) until the numbers pass.
 
 It uses the [Agent Skills](https://agentskills.io/home) format, so it works smoothly with Claude Code, Codex, Gemini, Cursor, and more.
 
@@ -32,7 +34,7 @@ The premise: agents treat prompt rules as vague suggestions and lose the middle 
 |---|---|
 | `specifier` | Story text to `features/<slug>.feature` (3-7 Given/When/Then scenarios, user-observable only, no implementation terms) plus `features/<slug>.qa.md`, a numbered manual QA procedure. Never writes code. |
 | `coder` | Feature file to unit tests plus implementation until green. May not edit the feature file; if the spec is unimplementable it stops and reports. No refactoring of surrounding code. |
-| `cleaner` | Refactors the changed files until the complexity + coverage gate passes. Behavior is frozen: structure changes only, tests stay green, assertions are never weakened. |
+| `cleaner` | Adds tests or refactors until every changed function is under the CRAP threshold (`complexity² × (1 − coverage)³ + complexity`, default 6). Behavior is frozen: structure changes only, tests stay green, assertions are never weakened. |
 | `hardener` | Mutation testing scoped to the diff. Writes and strengthens tests until zero unjustified surviving mutants. Never weakens production code; every waiver carries a one-line justification. |
 | `qa` (phase 2) | Compiles the QA procedure into an executable UI check and runs it, with a screenshot per verification step and a PASS/FAIL verdict per scenario. Opt-in. |
 
@@ -42,11 +44,12 @@ Stages run sequentially, each as a separate subagent or session. Handoff artifac
 ## What It Covers
 
 - **The pipeline** - the five stage contracts, what each stage may and may not touch, the file-based handoff, and why every stage gets a fresh context ("born, do the task, die") instead of one long session that accumulates trajectory contamination
-- **The deterministic gates** - tests green (coder), cyclomatic complexity plus a line-coverage floor (cleaner), and a diff-scoped mutation score (hardener), each a script with a hard exit code rather than a sentence in a prompt
-- **Agent-calibrated thresholds** - Uncle Bob's values for agents rather than humans: complexity warns at 6 and hard-fails at 8, coverage floors at 70% per module, zero unjustified surviving mutants. Adjust the *thresholds*, keep the *values*, and don't impose human *disciplines* such as strict TDD choreography
-- **Swift/SPM reference gates** - `crap-gate.sh` (SwiftLint complexity plus llvm-cov coverage, pointing the cleaner at the least-covered files when it fails), `swiftlint-gauntlet.yml` (gauntlet-only thresholds, deliberately not a repo-wide config), and `muter.conf.template.yml` for mutation testing
-- **Other stacks** - the gate shape is stack-agnostic, with named equivalents for JS/TS, Python, JVM, and Rust: ESLint/ruff/detekt/clippy for complexity, c8/coverage.py/JaCoCo/cargo-llvm-cov for coverage, Stryker/mutmut/PIT/cargo-mutants for mutation
-- **Setup** - where the scripts live in the target project, the tools to install, the env overrides (`GAUNTLET_MODULES_DIR`, `GAUNTLET_COV_FLOOR`), and how to scope a mutation run to the story's diff so the inner loop stays affordable
+- **The deterministic gates** - tests green (coder), a per-function CRAP score (cleaner), and a diff-scoped mutation score (hardener), each a script with a hard exit code rather than a sentence in a prompt
+- **Agent-calibrated thresholds** - Uncle Bob's values for agents rather than humans: CRAP 6 per function (he held humans to 4), a 70% module coverage floor as the coarse safety net, zero unjustified surviving mutants. Adjust the *thresholds*, keep the *values*, and don't impose human *disciplines* such as strict TDD choreography
+- **The CRAP gate in any language** - `crap-gate.sh` measures complexity with [lizard](https://github.com/terryyin/lizard) (27 languages, real line spans, no compiler) and joins it to the coverage the repo already exports: `llvm-cov export` for Swift/SPM modules (never `--summary-only`, which silently reads as 0% everywhere), lcov for JS/TS/Python/gcov, Cobertura for JVM/.NET. The scorer is [crap-check](https://github.com/n0an/crap-check)'s `crap.py`, vendored with its fixture tests
+- **Why per function, not per module** - a module coverage floor lets an untested complex function hide behind well-covered neighbours; CRAP cubes the uncovered share of *each* function, so it cannot. The floor stays as a coarse net for files the tests never load
+- **Swift extras** - `swiftlint-gauntlet.yml` structure rules (body length, nesting; optional, complexity deliberately left to the scorer) and `muter.conf.template.yml` for mutation testing
+- **Setup** - where the scripts live in the target project, the tools to install, the env overrides (`GAUNTLET_CRAP_THRESHOLD`, `GAUNTLET_COV_FLOOR`, `GAUNTLET_MODULES_DIR`), and how to scope a mutation run to the story's diff so the inner loop stays affordable
 - **The working philosophy** - keep stories small; specs are throwaway scaffolding and code is the only source of truth; run the loop in fast host-testable modules, because test-loop speed decides whether the hardener is affordable at all
 
 
@@ -113,10 +116,21 @@ Before the first run, put the gates in the target project:
 ```bash
 # from the installed skill folder (or a clone of this repo)
 cp -R agent-gauntlet/scripts <target-repo>/scripts/gauntlet
-brew install swiftlint
-brew install muter-mutation-testing/formulae/muter
+echo '.crap/' >> <target-repo>/.gitignore            # lizard venv + coverage exports live here
+brew install muter-mutation-testing/formulae/muter    # Swift mutation testing (hardener)
+brew install swiftlint                                # optional Swift structure rules
 
-cd <target-repo> && scripts/gauntlet/crap-gate.sh <ModuleName>
+cd <target-repo>
+scripts/gauntlet/crap-gate.sh <ModuleName>                       # Swift/SPM module
+scripts/gauntlet/crap-gate.sh --lcov coverage/lcov.info src      # any other stack, after your test run
+```
+
+lizard installs itself into `.crap/venv` on first run. The gate exits 1 with the offending functions listed, worst first:
+
+```
+   CRAP   CX     COV  LOCATION
+  226.0!  37   48.3%  TextEnhancer.swift:61  AIKit.TextEnhancer.enhance(AIKit.EnhancementInput) async
+   25.6!  17   69.0%  AIProviderRegistry.swift:50  AIKit.AIProviderRegistry.makeTextProvider(for:)
 ```
 
 
@@ -132,7 +146,7 @@ Agents are good at making tests pass and bad at noticing that passing tests prov
 
 This skill:
 
-- **Replaces prose rules with exit codes** - a complexity checker, a coverage floor, and a mutation run decide when a stage is finished, and the agent loops until they agree
+- **Replaces prose rules with exit codes** - a per-function CRAP scorer and a mutation run decide when a stage is finished, and the agent loops until they agree
 - **Splits the work into stages with hard boundaries** - the coder may not touch the spec, the cleaner may not change behavior, the hardener may not weaken production code
 - **Gives every stage a fresh context** so nothing carries over except the files on disk
 - **Proves the tests would catch a regression** - coverage shows the tests ran the code, mutation testing shows they would fail if the code were wrong
@@ -146,12 +160,14 @@ skills/agent-gauntlet/               the portable Agent Skills folder
 ├── SKILL.md                         the workflow: pipeline, stage contracts, gates, setup
 ├── stages/                          the five stage prompts, one copy each
 │   ├── specifier.md  coder.md  cleaner.md  hardener.md  qa.md
-├── scripts/                         Swift/SPM reference gates
-│   ├── crap-gate.sh                     SwiftLint complexity + llvm-cov coverage floor
-│   ├── swiftlint-gauntlet.yml           gauntlet-only complexity thresholds
+├── scripts/                         the gates, copied into the target repo as scripts/gauntlet/
+│   ├── crap-gate.sh                     lizard + coverage export + scorer; SPM module or --lcov/--cobertura
+│   ├── crap.py                          the CRAP scorer (vendored from n0an/crap-check)
+│   ├── swiftlint-gauntlet.yml           optional Swift structure rules
 │   └── muter.conf.template.yml          mutation testing config template
 └── agents/openai.yaml               Codex interface metadata
 commands/gauntlet.md                 the /gauntlet orchestrator command for Claude Code
+tests/test_crap.py                   fixture tests for the scorer (lcov, Cobertura, llvm-cov)
 .claude-plugin/plugin.json           the plugin manifest
 ```
 
