@@ -60,7 +60,7 @@ Mutation stays per stack: Stryker (JS/TS/C#), mutmut (Python), PIT (JVM), cargo-
 
 ## Setup
 
-1. Copy `scripts/` from this skill into the target project as `scripts/gauntlet/` (the gate script expects to live at `<repo-root>/scripts/gauntlet/` and finds `crap.py` next to itself). Add `.crap/` to `.gitignore`; the gate keeps its venv and exports there.
+1. Copy `scripts/` from this skill into the target project as `scripts/gauntlet/` (the gate script expects to live at `<repo-root>/scripts/gauntlet/` and finds `crap.py` next to itself). Add `.crap/` to `.gitignore`; the gate keeps its venv and exports there. `crap.py` is the scorer from [crap-check](https://github.com/n0an/crap-check), vendored so the gate needs no second skill install; the upstream commit is pinned in its header. Installing crap-check alongside is optional: the cleaner uses its repair loop when present.
 2. Swift/SPM: Xcode or a Linux swift toolchain. Optional: `brew install swiftlint` (structure rules) and `brew install muter-mutation-testing/formulae/muter` (hardener).
 3. Gate a module: `scripts/gauntlet/crap-gate.sh <ModuleName>` runs lizard, `swift test --enable-code-coverage`, `llvm-cov export` (never `--summary-only`, it strips per-function data) and the scorer. Env: `GAUNTLET_MODULES_DIR` (default `Modules`), `GAUNTLET_CRAP_THRESHOLD` (6), `GAUNTLET_COV_FLOOR` (70).
 4. Mutation config: copy `muter.conf.template.yml` into the module as `muter.conf.yml`; inner loop uses `muter --files-to-mutate <changed files>`.

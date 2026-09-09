@@ -162,12 +162,13 @@ skills/agent-gauntlet/               the portable Agent Skills folder
 │   ├── specifier.md  coder.md  cleaner.md  hardener.md  qa.md
 ├── scripts/                         the gates, copied into the target repo as scripts/gauntlet/
 │   ├── crap-gate.sh                     lizard + coverage export + scorer; SPM module or --lcov/--cobertura
-│   ├── crap.py                          the CRAP scorer (vendored from n0an/crap-check)
+│   ├── crap.py                          the CRAP scorer, vendored from n0an/crap-check (pinned sha in its header)
 │   ├── swiftlint-gauntlet.yml           optional Swift structure rules
 │   └── muter.conf.template.yml          mutation testing config template
 └── agents/openai.yaml               Codex interface metadata
 commands/gauntlet.md                 the /gauntlet orchestrator command for Claude Code
 tests/test_crap.py                   fixture tests for the scorer (lcov, Cobertura, llvm-cov)
+scripts/sync-crap.sh                 maintainer tool: re-vendor crap.py + tests from crap-check main (--check for CI)
 .claude-plugin/plugin.json           the plugin manifest
 ```
 
@@ -183,6 +184,7 @@ Contributions are welcome - whether adding gates for another stack, sharpening t
 - Keep Markdown concise. There is a token cost to using skills, so respect the token budgets of users.
 - Do not repeat things LLMs already know. Focus on the gate mechanics, thresholds, and the failure modes the pipeline exists to catch.
 - Gates must stay deterministic: one script, one hard exit code, runnable in a loop.
+- Do not edit `crap.py` here. Its source of truth is [crap-check](https://github.com/n0an/crap-check); fix it there, then run `scripts/sync-crap.sh` to re-vendor. `scripts/sync-crap.sh --check` exits 1 on drift.
 - All work must be licensed under the MIT license.
 
 

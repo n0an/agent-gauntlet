@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# vendored from n0an/crap-check@62113b43824d (sync: scripts/sync-crap.sh)
 """Compute the CRAP metric per function.
 
 CRAP (Change Risk Anti-Patterns, Agitar Software ~2007):
