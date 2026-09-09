@@ -46,7 +46,7 @@ Stages run sequentially, each as a separate subagent or session. Handoff artifac
 - **The pipeline** - the five stage contracts, what each stage may and may not touch, the file-based handoff, and why every stage gets a fresh context ("born, do the task, die") instead of one long session that accumulates trajectory contamination
 - **The deterministic gates** - tests green (coder), a per-function CRAP score (cleaner), and a diff-scoped mutation score (hardener), each a script with a hard exit code rather than a sentence in a prompt
 - **Agent-calibrated thresholds** - Uncle Bob's values for agents rather than humans: CRAP 6 per function (he held humans to 4), a 70% module coverage floor as the coarse safety net, zero unjustified surviving mutants. Adjust the *thresholds*, keep the *values*, and don't impose human *disciplines* such as strict TDD choreography
-- **The CRAP gate in any language** - `crap-gate.sh` measures complexity with [lizard](https://github.com/terryyin/lizard) (27 languages, real line spans, no compiler) and joins it to the coverage the repo already exports: `llvm-cov export` for Swift/SPM modules (never `--summary-only`, which silently reads as 0% everywhere), lcov for JS/TS/Python/gcov, Cobertura for JVM/.NET. The scorer is [crap-check](https://github.com/n0an/crap-check)'s `crap.py`, vendored with its fixture tests
+- **The CRAP gate in any language** - `crap-gate.sh` measures complexity with [lizard](https://github.com/terryyin/lizard) (27 languages, real line spans, no compiler) and joins it to the coverage the repo already exports: `llvm-cov export` for Swift/SPM modules (never `--summary-only`, which silently reads as 0% everywhere), an Xcode `.xcresult` for iOS/macOS **app** projects where `swift test` cannot build the target at all, lcov for JS/TS/Python/gcov, Cobertura for JVM/.NET. The scorer is [crap-check](https://github.com/n0an/crap-check)'s `crap.py`, vendored with its fixture tests
 - **Why per function, not per module** - a module coverage floor lets an untested complex function hide behind well-covered neighbours; CRAP cubes the uncovered share of *each* function, so it cannot. The floor stays as a coarse net for files the tests never load
 - **Swift extras** - `swiftlint-gauntlet.yml` structure rules (body length, nesting; optional, complexity deliberately left to the scorer) and `muter.conf.template.yml` for mutation testing
 - **Setup** - where the scripts live in the target project, the tools to install, the env overrides (`GAUNTLET_CRAP_THRESHOLD`, `GAUNTLET_COV_FLOOR`, `GAUNTLET_MODULES_DIR`), and how to scope a mutation run to the story's diff so the inner loop stays affordable
@@ -123,6 +123,7 @@ brew install swiftlint                                # optional Swift structure
 cd <target-repo>
 scripts/gauntlet/crap-gate.sh <ModuleName>                       # Swift/SPM module
 scripts/gauntlet/crap-gate.sh --lcov coverage/lcov.info src      # any other stack, after your test run
+scripts/gauntlet/crap-gate.sh --xcresult .crap/cov.xcresult Sources  # iOS/macOS app project
 ```
 
 lizard installs itself into `.crap/venv` on first run. The gate exits 1 with the offending functions listed, worst first:
@@ -161,7 +162,7 @@ skills/agent-gauntlet/               the portable Agent Skills folder
 ├── stages/                          the five stage prompts, one copy each
 │   ├── specifier.md  coder.md  cleaner.md  hardener.md  qa.md
 ├── scripts/                         the gates, copied into the target repo as scripts/gauntlet/
-│   ├── crap-gate.sh                     lizard + coverage export + scorer; SPM module or --lcov/--cobertura
+│   ├── crap-gate.sh                     lizard + coverage export + scorer; SPM module, or --lcov/--cobertura/--xcresult
 │   ├── crap.py                          the CRAP scorer, vendored from n0an/crap-check (pinned sha in its header)
 │   ├── swiftlint-gauntlet.yml           optional Swift structure rules
 │   └── muter.conf.template.yml          mutation testing config template

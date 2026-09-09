@@ -7,15 +7,27 @@
 #   crap-gate.sh <ModuleName>                     Swift/SPM module under $GAUNTLET_MODULES_DIR
 #   crap-gate.sh --lcov <file> <src-dir>...       any lizard language, lcov already exported
 #   crap-gate.sh --cobertura <file> <src-dir>...  same, Cobertura XML
+#   crap-gate.sh --xcresult <bundle> <src-dir>... iOS/macOS APP project (see below)
 #
 # Env:
 #   GAUNTLET_CRAP_THRESHOLD  per-function CRAP ceiling (default 6; Uncle Bob's agent value)
 #   GAUNTLET_COV_FLOOR       module line-coverage floor, SPM mode only (default 70, 0 disables)
 #   GAUNTLET_MODULES_DIR     where SPM modules live (default Modules; absolute path allowed)
+#   GAUNTLET_XCCOV_INCLUDE   --xcresult mode: override the path filter (default: the src-dirs)
+#
+# Use --xcresult for an app project, where SPM mode cannot run: an app target cannot be
+# built by `swift test`, and neither can a package whose dependencies are iOS-only, so
+# there is no profdata for llvm-cov. Those projects test through the simulator and an
+# .xcresult is their only coverage artifact:
+#
+#   xcodebuild test -workspace App.xcworkspace -scheme App \
+#     -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+#     -enableCodeCoverage YES -resultBundlePath .crap/cov.xcresult
 #
 # Expects to live at <repo-root>/scripts/gauntlet/ in the target project.
 # Exit 0 = gate passed. 1 = something is over threshold. 2 = could not measure.
-# SPM mode needs macOS or a Linux swift toolchain; generic mode needs only python3.
+# SPM mode needs macOS or a Linux swift toolchain; --xcresult needs macOS + Xcode;
+# lcov/Cobertura mode needs only python3.
 
 set -uo pipefail
 
@@ -46,26 +58,41 @@ run_lizard() {  # run_lizard <out.csv> <dir>...
   echo "lizard: $(wc -l < "$out" | tr -d ' ') functions"
 }
 
-score() {  # score <lizard.csv> <--lcov|--cobertura|--coverage> <file>
+score() {  # score <lizard.csv> <--lcov|--cobertura|--coverage|--xcresult> <file> [extra...]
+  local lizard_csv="$1" kind="$2" cov="$3"; shift 3
   echo "== CRAP per function (threshold $THRESHOLD) =="
-  python3 "$CRAP_PY" --lizard "$1" "$2" "$3" --threshold "$THRESHOLD"
+  python3 "$CRAP_PY" --lizard "$lizard_csv" "$kind" "$cov" --threshold "$THRESHOLD" "$@"
 }
 
 # --- generic mode: coverage already exported by the project's own tooling --------------
-if [ "${1:-}" = "--lcov" ] || [ "${1:-}" = "--cobertura" ]; then
+if [ "${1:-}" = "--lcov" ] || [ "${1:-}" = "--cobertura" ] || [ "${1:-}" = "--xcresult" ]; then
   KIND="$1"; COV="${2:?Usage: crap-gate.sh $1 <file> <src-dir>...}"; shift 2
   [ $# -gt 0 ] || { echo "Usage: crap-gate.sh $KIND <file> <src-dir>..."; exit 2; }
-  [ -s "$COV" ] || { echo "FAIL: coverage file missing or empty: $COV"; exit 2; }
+  EXTRA=()
+  if [ "$KIND" = "--xcresult" ]; then
+    # A bundle is a directory, so -s would reject it.
+    [ -e "$COV" ] || { echo "FAIL: result bundle not found: $COV"; exit 2; }
+    command -v xcrun >/dev/null || { echo "FAIL: --xcresult needs Xcode's xccov (macOS only)"; exit 2; }
+    # xccov costs one invocation per file, ~0.7s, and an app bundle holds hundreds.
+    # Scope it to the sources being scored, which is what the caller already named.
+    if [ -n "${GAUNTLET_XCCOV_INCLUDE:-}" ]; then
+      EXTRA+=(--xccov-include "$GAUNTLET_XCCOV_INCLUDE")
+    else
+      for src in "$@"; do EXTRA+=(--xccov-include "$src"); done
+    fi
+  else
+    [ -s "$COV" ] || { echo "FAIL: coverage file missing or empty: $COV"; exit 2; }
+  fi
   cd "$REPO_ROOT" && mkdir -p .crap
   run_lizard .crap/lizard.csv "$@"
-  score .crap/lizard.csv "$KIND" "$COV"
+  score .crap/lizard.csv "$KIND" "$COV" ${EXTRA[@]+"${EXTRA[@]}"}
   RC=$?
   [ $RC -eq 0 ] && echo "== CRAP GATE PASSED ==" || echo "== CRAP GATE FAILED =="
   exit $RC
 fi
 
 # --- SPM mode ---------------------------------------------------------------------------
-MODULE="${1:?Usage: crap-gate.sh <ModuleName> | --lcov <file> <src-dir>... | --cobertura <file> <src-dir>...}"
+MODULE="${1:?Usage: crap-gate.sh <ModuleName> | --lcov|--cobertura|--xcresult <file> <src-dir>...}"
 MODULES_DIR="${GAUNTLET_MODULES_DIR:-Modules}"
 case "$MODULES_DIR" in /*) MODULE_DIR="$MODULES_DIR/$MODULE" ;; *) MODULE_DIR="$REPO_ROOT/$MODULES_DIR/$MODULE" ;; esac
 
