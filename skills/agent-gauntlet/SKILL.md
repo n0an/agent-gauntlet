@@ -4,7 +4,7 @@ description: Multi-stage agent pipeline for feature development with determinist
 license: MIT
 metadata:
   author: Anton Novoselov
-  version: "0.2"
+  version: "0.3"
 ---
 
 # The Agent Gauntlet
@@ -19,7 +19,7 @@ story ──▶ specifier ──▶ coder ──▶ cleaner ──▶ hardener �
            QA proc       impl       passes      score clean
 ```
 
-Each stage runs in a **fresh context** ("born, do the task, die") - this is deliberate. Handoff artifacts are files, not chat: `features/<slug>.feature` (Gherkin) and `features/<slug>.qa.md` (QA procedure) are the contract; the git diff is the payload. A fresh context per stage means no trajectory contamination from the previous stage's struggles.
+Each stage runs in a **fresh context** ("born, do the task, die") and in **its own git worktree** - both deliberate. Handoff artifacts are files, not chat: `features/<slug>.feature` (Gherkin) and `features/<slug>.qa.md` (QA procedure) are the contract, the stage's commits are the payload, and a handoff file under `.gauntlet/runs/<slug>/handoffs/` carries the report to the next stage. A fresh context per stage means no trajectory contamination from the previous stage's struggles; a worktree per stage means the developer's checkout is never touched and every stage boundary is a commit you can diff.
 
 ## Stage contracts
 
@@ -31,7 +31,23 @@ Run each stage as a separate subagent/session. Full stage prompts live in `stage
 4. **hardener** - changed modules → mutation testing scoped to the diff; write/strengthen tests until zero unjustified surviving mutants. Never weakens production code; waivers require one-line justification each.
 5. **qa** (phase 2, optional) - QA procedure → executable UI check with screenshot evidence, PASS/FAIL per scenario.
 
-Pipeline rules: stages run sequentially; a failing stage stops the pipeline (no skipping); nothing commits or pushes - the human reviews the final working tree.
+Pipeline rules: stages run sequentially; a failing stage stops the pipeline (no skipping); stages commit only in their own worktree, nothing is merged or pushed - the run's only output is the branch `gauntlet/<slug>`, which the human reviews.
+
+## The handoff protocol
+
+`scripts/gauntlet/gauntlet.sh` is the runtime (bash + git, no daemon). Full contract in `references/handoff-protocol.md`; the short version:
+
+```bash
+scripts/gauntlet/gauntlet.sh start <slug> --story story.md [--qa]   # branch gauntlet/<slug> at HEAD, story queued for the specifier
+scripts/gauntlet/gauntlet.sh stage <slug> coder                     # run by the stage: worktree at the inbound commit, prints TASK/WORKTREE/PAYLOAD
+scripts/gauntlet/gauntlet.sh handoff <slug> coder --gate "swift test"   # run by the stage when done
+scripts/gauntlet/gauntlet.sh status <slug>                          # where the run is, what to run next
+scripts/gauntlet/gauntlet.sh finish <slug> [--purge]                # after review: remove worktrees (purge: branch + trail too)
+```
+
+`handoff` is where the discipline lives. It refuses uncommitted files, commits without the byline `By <stage>.`, a HEAD that does not descend from the inbound commit, a coder that edited `features/`, a missing report, and a failing gate (run inside the worktree, output kept under `gates/`). The first valid call answers `AUDIT_REQUIRED` with the stage's checklist and exits 4; the unchanged second call queues the handoff and fast-forwards the branch. Agents declare "done" too early; the second call is where they look again. Exit codes: 0 ok, 1 refused, 2 setup, 3 `NO_TASK`, 4 `AUDIT_REQUIRED`.
+
+Every stage prompt tells the agent to begin with `stage`, work only in the printed `WORKTREE:`, use only the printed task payload, commit with the byline, write `<worktree>/.gauntlet/report.md`, and end with `handoff`. An orchestrator only needs to loop: launch the subagent named in `NEXT:`, then `status`.
 
 ## The deterministic gates
 
@@ -61,7 +77,7 @@ Mutation stays per stack: Stryker (JS/TS/C#), mutmut (Python), PIT (JVM), cargo-
 
 ## Setup
 
-1. Copy `scripts/` from this skill into the target project as `scripts/gauntlet/` (the gate script expects to live at `<repo-root>/scripts/gauntlet/` and finds `crap.py` next to itself). Add `.crap/` to `.gitignore`; the gate keeps its venv and exports there. `crap.py` is the scorer from [crap-check](https://github.com/n0an/crap-check), vendored so the gate needs no second skill install; the upstream commit is pinned in its header. Installing crap-check alongside is optional: the cleaner uses its repair loop when present.
+1. Copy `scripts/` from this skill into the target project as `scripts/gauntlet/` (the gate script expects to live at `<repo-root>/scripts/gauntlet/` and finds `crap.py` next to itself). Add `.crap/` and `.gauntlet/` to `.gitignore` (gate venv and exports; run state and worktrees) and **commit `scripts/gauntlet/`**: stages work in fresh worktrees that contain only committed files, and `start` refuses to run while the gates are untracked. `crap.py` is the scorer from [crap-check](https://github.com/n0an/crap-check), vendored so the gate needs no second skill install; the upstream commit is pinned in its header. Installing crap-check alongside is optional: the cleaner uses its repair loop when present.
 2. Swift/SPM: Xcode or a Linux swift toolchain. Optional: `brew install swiftlint` (structure rules) and `brew install muter-mutation-testing/formulae/muter` (hardener).
 3. Gate a module: `scripts/gauntlet/crap-gate.sh <ModuleName>` runs lizard, `swift test --enable-code-coverage`, `llvm-cov export` (never `--summary-only`, it strips per-function data) and the scorer. Env: `GAUNTLET_MODULES_DIR` (default `Modules`), `GAUNTLET_CRAP_THRESHOLD` (6), `GAUNTLET_COV_FLOOR` (70).
 
@@ -84,5 +100,6 @@ Exit codes: 0 passed, 1 something over threshold, 2 could not measure (missing s
 
 - Keep stories small (one story, 3-7 scenarios). Cost of change is ~zero; iterate instead of plan-maxing.
 - Specs are **throwaway scaffolding**, not documentation: the feature file lives for one story cycle; the code is the only source of truth. Don't build a spec↔code sync habit - it never pays off.
-- Prefer running the loop in fast, host-testable modules (SPM packages, workspace packages): mutation testing rebuilds per mutant, so test-loop speed decides whether the hardener is affordable.
-- In Claude Code with this repo installed as a plugin, the whole pipeline is one command: `/gauntlet <story text>` (add `--qa` for phase 2).
+- Prefer running the loop in fast, host-testable modules (SPM packages, workspace packages): mutation testing rebuilds per mutant, so test-loop speed decides whether the hardener is affordable. Each worktree also pays its own cold build and `.crap/venv`; that is the price of isolation, so `finish` runs as soon as the branch is reviewed.
+- A stage that went wrong is restarted with `stage <slug> <stage> --retry` (the failed attempt stays under `refs/gauntlet/<slug>/<stage>/attempt-N`); a lost orchestrator recovers with `status`.
+- In Claude Code with this repo installed as a plugin, the whole pipeline is one command: `/gauntlet <story text>` (add `--qa` for phase 2). Elsewhere, any harness that can run staged sessions drives the same five `gauntlet.sh` commands by hand.

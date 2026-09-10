@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/metric-CRAP-e8590c.svg" alt="CRAP metric" />
     <img src="https://img.shields.io/badge/complexity-lizard-5cb85c.svg" alt="lizard complexity" />
     <img src="https://img.shields.io/badge/coverage-lcov%20%7C%20Cobertura%20%7C%20llvm--cov-F05138.svg" alt="lcov, Cobertura, llvm-cov" />
-    <img src="https://img.shields.io/badge/version-0.2.0-blueviolet.svg" alt="Version 0.2.0" />
+    <img src="https://img.shields.io/badge/version-0.3.0-blueviolet.svg" alt="Version 0.3.0" />
     <img src="https://img.shields.io/badge/license-MIT-lightgrey.svg" alt="MIT License" />
     <a href="https://agentskills.io/home">
         <img src="https://img.shields.io/badge/Agent%20Skills-Compatible-purple.svg" alt="Agent Skills Compatible" />
@@ -38,12 +38,37 @@ The premise: agents treat prompt rules as vague suggestions and lose the middle 
 | `hardener` | Mutation testing scoped to the diff. Writes and strengthens tests until zero unjustified surviving mutants. Never weakens production code; every waiver carries a one-line justification. |
 | `qa` (phase 2) | Compiles the QA procedure into an executable UI check and runs it, with a screenshot per verification step and a PASS/FAIL verdict per scenario. Opt-in. |
 
-Stages run sequentially, each as a separate subagent or session. Handoff artifacts are files, not chat: the feature file is the contract, the git diff is the payload. A failing stage stops the pipeline, and nothing is committed or pushed - the human reviews the final working tree.
+Stages run sequentially, each as a separate subagent or session **in its own git worktree**. Handoff artifacts are files, not chat: the feature file is the contract, the stage's commits are the payload, and a handoff file carries each stage's report to the next. A failing stage stops the pipeline. Nothing is merged or pushed and the developer's checkout is never touched: the run's only output is a branch, `gauntlet/<slug>`, that the human reviews.
+
+
+## The handoff protocol
+
+Borrowed from Uncle Bob's [swarm-forge](https://github.com/unclebob/swarm-forge) and cut down to what a sequential single-story pipeline needs. `scripts/gauntlet/gauntlet.sh` is the whole runtime - bash and git, no daemon:
+
+```bash
+scripts/gauntlet/gauntlet.sh start auto-delete-30d --story story.md     # branch gauntlet/auto-delete-30d at HEAD, story queued
+scripts/gauntlet/gauntlet.sh stage auto-delete-30d coder                # the stage runs this: worktree at the inbound commit, prints the task
+scripts/gauntlet/gauntlet.sh handoff auto-delete-30d coder --gate "swift test"   # and this when done
+scripts/gauntlet/gauntlet.sh status auto-delete-30d                     # where the run is, what to run next
+scripts/gauntlet/gauntlet.sh finish auto-delete-30d                     # after review: drop the worktrees, keep the branch and the trail
+```
+
+Each stage checks out exactly the commit the previous stage handed it, works only there, commits with the byline `By <stage>.`, writes a report, and hands off. `handoff` refuses uncommitted files, missing bylines, a coder that edited the spec, a missing report, and a failing gate. Then it refuses once more on purpose: the first valid call prints `AUDIT_REQUIRED` with the stage's checklist, and only the unchanged second call queues the handoff. Agents say "done" too early; the second call is where they look again.
+
+```
+.gauntlet/runs/<slug>/            gitignored run state
+├── handoffs/00_human_to_specifier.handoff … 04_hardener_to_human.handoff
+├── gates/                        output of every gate run
+└── worktrees/<stage>/            one detached worktree per stage
+```
+
+Full contract, headers, exit codes and retry semantics: [`references/handoff-protocol.md`](skills/agent-gauntlet/references/handoff-protocol.md).
 
 
 ## What It Covers
 
-- **The pipeline** - the five stage contracts, what each stage may and may not touch, the file-based handoff, and why every stage gets a fresh context ("born, do the task, die") instead of one long session that accumulates trajectory contamination
+- **The pipeline** - the five stage contracts, what each stage may and may not touch, and why every stage gets a fresh context ("born, do the task, die") instead of one long session that accumulates trajectory contamination
+- **The handoff protocol** - one git worktree per stage, a handoff file per boundary, commits with a stage byline, a helper that prints the task and a `handoff` command that enforces the contract and demands one audit pass before queueing. The developer's checkout is never touched; the output is a reviewable branch
 - **The deterministic gates** - tests green (coder), a per-function CRAP score (cleaner), and a diff-scoped mutation score (hardener), each a script with a hard exit code rather than a sentence in a prompt
 - **Agent-calibrated thresholds** - Uncle Bob's values for agents rather than humans: CRAP 6 per function (he held humans to 4), a 70% module coverage floor as the coarse safety net, zero unjustified surviving mutants. Adjust the *thresholds*, keep the *values*, and don't impose human *disciplines* such as strict TDD choreography
 - **The CRAP gate in any language** - `crap-gate.sh` measures complexity with [lizard](https://github.com/terryyin/lizard) (27 languages, real line spans, no compiler) and joins it to the coverage the repo already exports: `llvm-cov export` for Swift/SPM modules (never `--summary-only`, which silently reads as 0% everywhere), an Xcode `.xcresult` for iOS/macOS **app** projects where `swift test` cannot build the target at all, lcov for JS/TS/Python/gcov, Cobertura for JVM/.NET. The scorer is [crap-check](https://github.com/n0an/crap-check)'s `crap.py`, vendored with its fixture tests
@@ -109,18 +134,19 @@ In Codex you would use `$agent-gauntlet`. You can also trigger the skill using n
 
 > Set up deterministic quality gates for this module.
 
-Outside Claude Code, follow `skills/agent-gauntlet/SKILL.md`: the stage prompts in `skills/agent-gauntlet/stages/` work as standalone system prompts in any harness that can run staged sessions, and the gates are plain shell scripts.
+Outside Claude Code, follow `skills/agent-gauntlet/SKILL.md`: the stage prompts in `skills/agent-gauntlet/stages/` work as standalone system prompts in any harness that can run staged sessions, the runtime is `gauntlet.sh`, and the gates are plain shell scripts.
 
-Before the first run, put the gates in the target project:
+Before the first run, put the runtime and the gates in the target project and commit them (stages work in fresh worktrees, which only contain committed files):
 
 ```bash
 # from the installed skill folder (or a clone of this repo)
 cp -R agent-gauntlet/scripts <target-repo>/scripts/gauntlet
-echo '.crap/' >> <target-repo>/.gitignore            # lizard venv + coverage exports live here
+printf '.crap/\n.gauntlet/\n' >> <target-repo>/.gitignore   # gate venv + exports; run state + worktrees
 brew install muter-mutation-testing/formulae/muter    # Swift mutation testing (hardener)
 brew install swiftlint                                # optional Swift structure rules
 
 cd <target-repo>
+git add scripts/gauntlet .gitignore && git commit -m "Add the gauntlet"
 scripts/gauntlet/crap-gate.sh <ModuleName>                       # Swift/SPM module
 scripts/gauntlet/crap-gate.sh --lcov coverage/lcov.info src      # any other stack, after your test run
 scripts/gauntlet/crap-gate.sh --xcresult .crap/cov.xcresult Sources  # iOS/macOS app project
@@ -151,7 +177,8 @@ This skill:
 - **Splits the work into stages with hard boundaries** - the coder may not touch the spec, the cleaner may not change behavior, the hardener may not weaken production code
 - **Gives every stage a fresh context** so nothing carries over except the files on disk
 - **Proves the tests would catch a regression** - coverage shows the tests ran the code, mutation testing shows they would fail if the code were wrong
-- **Keeps the human in the loop where it matters** - no commits, no pushes, and design findings, waived mutants, and spec ambiguities get surfaced rather than silently resolved
+- **Keeps the human in the loop where it matters** - the run lands on its own branch, nothing is merged or pushed, and design findings, waived mutants, and spec ambiguities get surfaced rather than silently resolved
+- **Makes "done" cost a second look** - the handoff is refused once with a checklist before it is accepted, and it never accepts uncommitted work, a missing report, or a red gate
 
 
 ## Repository layout
@@ -161,7 +188,9 @@ skills/agent-gauntlet/               the portable Agent Skills folder
 ├── SKILL.md                         the workflow: pipeline, stage contracts, gates, setup
 ├── stages/                          the five stage prompts, one copy each
 │   ├── specifier.md  coder.md  cleaner.md  hardener.md  qa.md
-├── scripts/                         the gates, copied into the target repo as scripts/gauntlet/
+├── references/handoff-protocol.md   the worktree + handoff contract: layout, headers, refusals, retry
+├── scripts/                         the runtime and the gates, copied into the target repo as scripts/gauntlet/
+│   ├── gauntlet.sh                      start / stage / handoff / status / finish: worktree per stage, handoff files, audit gate
 │   ├── crap-gate.sh                     lizard + coverage export + scorer; SPM module, or --lcov/--cobertura/--xcresult
 │   ├── crap.py                          the CRAP scorer, vendored from n0an/crap-check (pinned sha in its header)
 │   ├── swiftlint-gauntlet.yml           optional Swift structure rules
@@ -169,6 +198,7 @@ skills/agent-gauntlet/               the portable Agent Skills folder
 └── agents/openai.yaml               Codex interface metadata
 commands/gauntlet.md                 the /gauntlet orchestrator command for Claude Code
 tests/test_crap.py                   fixture tests for the scorer (lcov, Cobertura, llvm-cov)
+tests/test_handoff.py                end-to-end tests for gauntlet.sh over a throwaway git repo
 scripts/sync-crap.sh                 maintainer tool: re-vendor crap.py + tests from crap-check main (--check for CI)
 .claude-plugin/plugin.json           the plugin manifest
 ```
@@ -185,6 +215,7 @@ Contributions are welcome - whether adding gates for another stack, sharpening t
 - Keep Markdown concise. There is a token cost to using skills, so respect the token budgets of users.
 - Do not repeat things LLMs already know. Focus on the gate mechanics, thresholds, and the failure modes the pipeline exists to catch.
 - Gates must stay deterministic: one script, one hard exit code, runnable in a loop.
+- `gauntlet.sh` stays bash 3.2 + git, no python or daemon; every refusal it adds needs a test in `tests/test_handoff.py` (`python3 tests/test_handoff.py`).
 - Do not edit `crap.py` here. Its source of truth is [crap-check](https://github.com/n0an/crap-check); fix it there, then run `scripts/sync-crap.sh` to re-vendor. `scripts/sync-crap.sh --check` exits 1 on drift.
 - All work must be licensed under the MIT license.
 
