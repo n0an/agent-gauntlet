@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/metric-CRAP-e8590c.svg" alt="CRAP metric" />
     <img src="https://img.shields.io/badge/complexity-lizard-5cb85c.svg" alt="lizard complexity" />
     <img src="https://img.shields.io/badge/coverage-lcov%20%7C%20Cobertura%20%7C%20llvm--cov-F05138.svg" alt="lcov, Cobertura, llvm-cov" />
-    <img src="https://img.shields.io/badge/version-0.3.0-blueviolet.svg" alt="Version 0.3.0" />
+    <img src="https://img.shields.io/badge/version-0.4.0-blueviolet.svg" alt="Version 0.3.0" />
     <img src="https://img.shields.io/badge/license-MIT-lightgrey.svg" alt="MIT License" />
     <a href="https://agentskills.io/home">
         <img src="https://img.shields.io/badge/Agent%20Skills-Compatible-purple.svg" alt="Agent Skills Compatible" />
@@ -53,12 +53,12 @@ scripts/gauntlet/gauntlet.sh status auto-delete-30d                     # where 
 scripts/gauntlet/gauntlet.sh finish auto-delete-30d                     # after review: drop the worktrees, keep the branch and the trail
 ```
 
-Each stage checks out exactly the commit the previous stage handed it, works only there, commits with the byline `By <stage>.`, writes a report, and hands off. `handoff` refuses uncommitted files, missing bylines, a coder that edited the spec, a missing report, and a failing gate. Then it refuses once more on purpose: the first valid call prints `AUDIT_REQUIRED` with the stage's checklist, and only the unchanged second call queues the handoff. Agents say "done" too early; the second call is where they look again.
+Each stage checks out exactly the commit the previous stage handed it, works only there, commits with the byline `By <stage>.`, writes a report, and hands off. `handoff` refuses uncommitted files, missing bylines, a coder that edited the spec, a missing report, and a failing gate. Hardener additionally requires current commit/base/scope-bound raw mutation-tool evidence with nonzero results and no unjustified survivors; neither prose nor `GAUNTLET_REQUIRE_GATE` can disable this check. Then it refuses once more on purpose: the first valid call prints `AUDIT_REQUIRED` with the stage's checklist, and only the unchanged second call queues the handoff. Agents say "done" too early; the second call is where they look again.
 
 ```
 .gauntlet/runs/<slug>/            gitignored run state
 ├── handoffs/00_human_to_specifier.handoff … 04_hardener_to_human.handoff
-├── gates/                        output of every gate run
+├── gates/                        gate logs + retained mutation bundles under mutation/<digest>/
 └── worktrees/<stage>/            one detached worktree per stage
 ```
 
@@ -134,7 +134,7 @@ In Codex you would use `$agent-gauntlet`. You can also trigger the skill using n
 
 > Set up deterministic quality gates for this module.
 
-Outside Claude Code, follow `skills/agent-gauntlet/SKILL.md`: the stage prompts in `skills/agent-gauntlet/stages/` work as standalone system prompts in any harness that can run staged sessions, the runtime is `gauntlet.sh`, and the gates are plain shell scripts.
+Outside Claude Code, follow `skills/agent-gauntlet/SKILL.md`: the stage prompts in `skills/agent-gauntlet/stages/` work as standalone system prompts in any harness that can run staged sessions, the runtime is `gauntlet.sh`, and the gates are shell scripts plus Python helpers (Python 3.8+ for mutation evidence).
 
 Before the first run, put the runtime and the gates in the target project and commit them (stages work in fresh worktrees, which only contain committed files):
 
@@ -142,7 +142,7 @@ Before the first run, put the runtime and the gates in the target project and co
 # from the installed skill folder (or a clone of this repo)
 cp -R agent-gauntlet/scripts <target-repo>/scripts/gauntlet
 printf '.crap/\n.gauntlet/\n' >> <target-repo>/.gitignore   # gate venv + exports; run state + worktrees
-brew install muter-mutation-testing/formulae/muter    # Swift mutation testing (hardener)
+brew install muter-mutation-testing/formulae/muter    # hardener adapter currently requires Muter v16
 brew install swiftlint                                # optional Swift structure rules
 
 cd <target-repo>
@@ -151,6 +151,8 @@ scripts/gauntlet/crap-gate.sh <ModuleName>                       # Swift/SPM mod
 scripts/gauntlet/crap-gate.sh --lcov coverage/lcov.info src      # any other stack, after your test run
 scripts/gauntlet/crap-gate.sh --xcresult .crap/cov.xcresult Sources  # iOS/macOS app project
 ```
+
+Hardener capture and handoff require Python 3.8+ (stdlib only). In its clean, committed worktree, run `python3 scripts/gauntlet/mutation-evidence.py run-muter --base <printed MUTATION_BASE> --module <module-path>`, then hand off with regular tests. The wrapper captures Muter v16 raw JSON and provenance; handoff only validates/hashes stored evidence, never repeats expensive mutations. [Mutation evidence contract](skills/agent-gauntlet/references/mutation-evidence.md) covers scope, reviewed survivor waivers and retention. For non-Swift projects, `run-report --base <MUTATION_BASE> --config <runner-policy.json>` captures a real configured command producing Mutation Testing Report v1/v2 JSON; a StrykerJS runner and policy template are bundled. Scope and survivor policy are language-neutral, not a promise of built-in runners for every language. Other formats need adapters. No zero/not-run exception exists. Hashes establish consistency, not proof against malicious agents with write access.
 
 lizard installs itself into `.crap/venv` on first run. The gate exits 1 with the offending functions listed, worst first:
 
@@ -191,6 +193,9 @@ skills/agent-gauntlet/               the portable Agent Skills folder
 ├── references/handoff-protocol.md   the worktree + handoff contract: layout, headers, refusals, retry
 ├── scripts/                         the runtime and the gates, copied into the target repo as scripts/gauntlet/
 │   ├── gauntlet.sh                      start / stage / handoff / status / finish: worktree per stage, handoff files, audit gate
+│   ├── mutation-evidence.py             capture Muter or standard raw reports; fail-closed validation
+│   ├── stryker-runner.mjs               StrykerJS runner for the standard-report adapter
+│   ├── mutation-runner.template.json    committed source-scope/command policy example
 │   ├── crap-gate.sh                     lizard + coverage export + scorer; SPM module, or --lcov/--cobertura/--xcresult
 │   ├── crap.py                          the CRAP scorer, vendored from n0an/crap-check (pinned sha in its header)
 │   ├── swiftlint-gauntlet.yml           optional Swift structure rules
@@ -199,6 +204,8 @@ skills/agent-gauntlet/               the portable Agent Skills folder
 commands/gauntlet.md                 the /gauntlet orchestrator command for Claude Code
 tests/test_crap.py                   fixture tests for the scorer (lcov, Cobertura, llvm-cov)
 tests/test_handoff.py                end-to-end tests for gauntlet.sh over a throwaway git repo
+tests/test_mutation.py               adapter + mutation handoff tests (fake Muter, real git/worktrees)
+tests/test_standard_mutation.py      language-neutral report and handoff regressions
 scripts/sync-crap.sh                 maintainer tool: re-vendor crap.py + tests from crap-check main (--check for CI)
 .claude-plugin/plugin.json           the plugin manifest
 ```
@@ -215,7 +222,7 @@ Contributions are welcome - whether adding gates for another stack, sharpening t
 - Keep Markdown concise. There is a token cost to using skills, so respect the token budgets of users.
 - Do not repeat things LLMs already know. Focus on the gate mechanics, thresholds, and the failure modes the pipeline exists to catch.
 - Gates must stay deterministic: one script, one hard exit code, runnable in a loop.
-- `gauntlet.sh` stays bash 3.2 + git, no python or daemon; every refusal it adds needs a test in `tests/test_handoff.py` (`python3 tests/test_handoff.py`).
+- `gauntlet.sh` stays Bash 3.2 + git, no daemon; mutation evidence uses Python 3.8+ stdlib. Every refusal needs a test. Run `python3 -m unittest discover -s tests -v` (handoff + mutation) and `python3 tests/test_crap.py` (scorer). Real tool adapters require official source/schema references; fixture tests are not real mutation runs.
 - Do not edit `crap.py` here. Its source of truth is [crap-check](https://github.com/n0an/crap-check); fix it there, then run `scripts/sync-crap.sh` to re-vendor. `scripts/sync-crap.sh --check` exits 1 on drift.
 - All work must be licensed under the MIT license.
 

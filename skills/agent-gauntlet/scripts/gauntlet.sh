@@ -3,7 +3,7 @@
 #
 #   gauntlet.sh start   <slug> [--story <file>|-] [--base <ref>] [--stages a,b,c] [--qa]
 #   gauntlet.sh stage   <slug> <stage> [--retry]
-#   gauntlet.sh handoff <slug> <stage> [--gate "<cmd>"] [--report <file>]
+#   gauntlet.sh handoff <slug> <stage> [--gate "<cmd>"] [--report <file>] [--mutation <bundle>]
 #   gauntlet.sh status  <slug>
 #   gauntlet.sh finish  <slug> [--force] [--purge]
 #   gauntlet.sh list
@@ -18,14 +18,14 @@
 # developer's own checkout, and nothing is pushed.
 #
 # Exit codes: 0 ok, 1 refused, 2 usage/setup error, 3 NO_TASK, 4 AUDIT_REQUIRED.
-# Portable: bash 3.2+, git 2.31+, coreutils. No python needed.
+# Portable: bash 3.2+, git 2.31+, coreutils; hardener evidence needs Python 3.8+.
 
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SELF="$HERE/$(basename "$0")"
 DEFAULT_STAGES="specifier,coder,cleaner,hardener"
-REQUIRE_GATE="${GAUNTLET_REQUIRE_GATE:-coder,cleaner}"
+REQUIRE_GATE="${GAUNTLET_REQUIRE_GATE:-coder,cleaner,hardener}"
 
 # ---- helpers -----------------------------------------------------------------
 
@@ -226,6 +226,10 @@ cmd_stage() {
   echo "COMMIT: $commit"
   echo "WORKTREE: $wt"
   echo "REPORT: $wt/.gauntlet/report.md"
+  if [ "$stage" = hardener ]; then
+    echo "MUTATION_BASE: $(conf_get "$slug" base_commit)"
+    echo "MUTATION: $wt/.gauntlet/mutation"
+  fi
   echo "HANDOFF: $SELF handoff $slug $stage"
   echo "PAYLOAD:"
   body "$inbound"
@@ -270,11 +274,12 @@ EOF
 
 cmd_handoff() {
   local slug="${1:-}" stage="${2:-}"; shift 2 2>/dev/null || die "usage: gauntlet.sh handoff <slug> <stage> [--gate \"<cmd>\"] [--report <file>]"
-  local gate="" report=""
+  local gate="" report="" mutation=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --gate)   gate="$2"; shift 2 ;;
       --report) report="$2"; shift 2 ;;
+      --mutation) mutation="$2"; shift 2 ;;
       *) die "unknown option: $1" ;;
     esac
   done
@@ -291,10 +296,11 @@ cmd_handoff() {
   # Gate command: explicit, or from the environment (GAUNTLET_GATE_CLEANER=...).
   local envkey; envkey="GAUNTLET_GATE_$(echo "$stage" | tr '[:lower:]-' '[:upper:]_')"
   [ -n "$gate" ] || gate="$(eval "printf '%s' \"\${$envkey:-}\"")"
-  if [ -z "$gate" ] && echo ",$REQUIRE_GATE," | grep -q ",$stage,"; then
+  # Hardener tests and evidence are mandatory, independent of REQUIRE_GATE.
+  if [ -z "$gate" ] && { [ "$stage" = hardener ] || echo ",$REQUIRE_GATE," | grep -q ",$stage,"; }; then
     refuse "stage '$stage' must hand off with a gate" \
       "--gate \"<the test or gate command that proves this stage is done>\"" \
-      "(or export $envkey; set GAUNTLET_REQUIRE_GATE to change which stages need one)"
+      "(or export $envkey; GAUNTLET_REQUIRE_GATE cannot disable the hardener gate)"
   fi
 
   # 1. Everything is committed. Untracked files count: a forgotten `git add` is lost work.
@@ -352,9 +358,26 @@ cmd_handoff() {
     gate_status=pass
   fi
 
+  # The test command must not move HEAD or leave uncommitted work after our checks.
+  [ "$(git -C "$wt" rev-parse HEAD)" = "$head" ] && [ -z "$(git -C "$wt" status --porcelain -uall)" ] \
+    || refuse "gate changed HEAD or left uncommitted changes; commit and rerun"
+
+  # Cheap validation of captured tool output, NEVER a second mutation run.
+  local mutation_hash=""
+  if [ "$stage" = hardener ]; then
+    command -v python3 >/dev/null || refuse "hardener mutation evidence requires Python 3.8+"
+    [ -n "$mutation" ] || mutation="$wt/.gauntlet/mutation"
+    mutation_hash="$(python3 "$HERE/mutation-evidence.py" validate \
+      --repo "$wt" --base "$(conf_get "$slug" base_commit)" --head "$head" \
+      --bundle "$mutation" --archive "$dir/gates/mutation")" \
+      || refuse "mutation evidence validation failed; capture current tool evidence (see references/mutation-evidence.md)"
+  elif [ -n "$mutation" ]; then
+    refuse "--mutation is only valid for hardener"
+  fi
+
   # 8. One audit pass: the first valid attempt is rejected on purpose, the identical
   #    second attempt goes through. Anything changed in between restarts the audit.
-  local candidate; candidate="$(printf '%s|%s|%s|%s' "$stage" "$head" "$(sha256 < "$report")" "$gate" | sha256)"
+  local candidate; candidate="$(printf '%s|%s|%s|%s|%s' "$stage" "$head" "$(sha256 < "$report")" "$gate" "$mutation_hash" | sha256)"
   local pending="$dir/audit_pending/$stage"
   if [ ! -f "$pending" ] || [ "$(cat "$pending")" != "$candidate" ]; then
     echo "$candidate" > "$pending"
@@ -378,6 +401,10 @@ cmd_handoff() {
     echo "created_at: $(now)"
     [ -n "$gate" ] && echo "gate: $gate"
     [ -n "$gate_status" ] && echo "gate_status: $gate_status"
+    if [ -n "$mutation_hash" ]; then
+      echo "mutation_sha256: $mutation_hash"
+      echo "mutation_evidence: gates/mutation/$mutation_hash"
+    fi
     echo
     cat "$report"
   } > "$f.tmp" && mv "$f.tmp" "$f"

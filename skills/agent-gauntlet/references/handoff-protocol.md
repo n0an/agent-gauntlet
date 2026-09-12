@@ -1,6 +1,6 @@
 # The handoff protocol
 
-Every stage of the gauntlet works in **its own git worktree** and passes work on through a **handoff file**, never through chat. `scripts/gauntlet/gauntlet.sh` is the whole runtime: a few hundred lines of bash, no daemon, no python. This document is the contract it enforces.
+Every stage of the gauntlet works in **its own git worktree** and passes work on through a **handoff file**, never through chat. `scripts/gauntlet/gauntlet.sh` is the whole runtime: Bash 3.2 + git, no daemon, with a Python 3.8+ stdlib helper for mutation evidence. This document is the contract it enforces.
 
 The shape follows Uncle Bob's [swarm-forge](https://github.com/unclebob/swarm-forge) handoff protocol, reduced to what a strictly sequential, single-story pipeline needs: no mail daemon, no batch mode, no back-propagation. What survived is the part that fixes real agent failures - durable handoff files, commit-first with a stage byline, one worktree per role, helper-printed task payloads, and the audit gate that rejects the first "done".
 
@@ -9,7 +9,7 @@ The shape follows Uncle Bob's [swarm-forge](https://github.com/unclebob/swarm-fo
 - **The developer's checkout is never touched.** Stages work on detached worktrees under `.gauntlet/runs/<slug>/worktrees/<stage>/`; the only thing the pipeline produces is a branch `gauntlet/<slug>`. The developer keeps working, uncommitted or not, and reviews a branch when the run ends.
 - **Every stage boundary is a commit.** The next stage checks out exactly what the previous one committed. No "I think the coder left the files in this state"; `git diff base..head` per stage is the evidence, and a stage that went wrong is retried from its inbound commit.
 - **The task is a file, not a memory.** A stage's payload is printed by the helper, taken verbatim from the previous stage's report. Fresh context per stage stays fresh: nothing arrives except the handoff and the tree.
-- **The audit gate.** Agents declare completion too early. The first valid `handoff` call is refused on purpose with a stage-specific checklist; only the unchanged second call queues. Anything that changes between the calls (commit, report, gate command) restarts the audit.
+- **The audit gate.** Agents declare completion too early. The first valid `handoff` call is refused on purpose with a stage-specific checklist; only the unchanged second call queues. Anything that changes between the calls (commit, report, gate command, mutation evidence) restarts the audit.
 
 ## Layout
 
@@ -24,6 +24,7 @@ The shape follows Uncle Bob's [swarm-forge](https://github.com/unclebob/swarm-fo
     │   ├── 03_cleaner_to_hardener.handoff
     │   └── 04_hardener_to_human.handoff
     ├── gates/NN_<stage>.log      full output of each gate run
+    ├── gates/mutation/<digest>/  validated raw mutation evidence; retained by finish
     ├── audit_pending/<stage>     the candidate awaiting its second call
     └── worktrees/<stage>/        detached worktree per stage, removed by `finish`
         └── .gauntlet/            report.md (the stage's payload) + tmp/ scratch
@@ -45,6 +46,8 @@ base: a91b0c3...          what the sender started from (diff: base..commit)
 created_at: 2026-09-10T09:15:02Z
 gate: swift test          (when a gate ran)
 gate_status: pass
+mutation_sha256: ...       hardener bundle digest
+mutation_evidence: gates/mutation/<digest>
 dequeued_at: ...          written by `stage` when the receiver starts
 completed_at: ...         written by `handoff` when the receiver hands off
 
@@ -58,7 +61,7 @@ The first handoff comes from `human` and carries the story. The last goes `to: h
 ```
 gauntlet.sh start   <slug> --story <file>|- [--base <ref>] [--stages a,b,c] [--qa]
 gauntlet.sh stage   <slug> <stage> [--retry]
-gauntlet.sh handoff <slug> <stage> [--gate "<cmd>"] [--report <file>]
+gauntlet.sh handoff <slug> <stage> [--gate "<cmd>"] [--report <file>] [--mutation <bundle>]
 gauntlet.sh status  <slug>
 gauntlet.sh finish  <slug> [--force] [--purge]
 gauntlet.sh list
@@ -86,13 +89,15 @@ PAYLOAD:
 
 **handoff** is the enforcement point. In order, it refuses when:
 
-1. no gate was given and the stage is in `GAUNTLET_REQUIRE_GATE` (default `coder,cleaner`; `--gate` or `GAUNTLET_GATE_<STAGE>` supplies one);
+1. no gate was given and the stage is in `GAUNTLET_REQUIRE_GATE` (default `coder,cleaner,hardener`; `--gate` or `GAUNTLET_GATE_<STAGE>` supplies one); hardener always requires a gate regardless of this environment variable;
 2. the worktree has uncommitted or untracked files (a forgotten `git add` is lost work);
 3. HEAD does not descend from the inbound commit (no reset or rebase past what was received; zero new commits is fine - a stage with nothing to change still forwards);
 4. any new commit lacks the byline `By <stage>.` in its message (fix with `git commit --amend`);
 5. the stage is `coder` and the diff touches `features/*.feature` or `features/*.qa.md` (the contract belongs to the specifier);
 6. the report is missing or empty (`<worktree>/.gauntlet/report.md`, or `--report <file>`);
-7. the gate exits non-zero: it runs inside the worktree, its output is kept under `gates/`, the last lines are echoed.
+7. the gate exits non-zero: it runs inside the worktree, its output is kept under `gates/`, the last lines are echoed;
+8. the gate moves HEAD or leaves nonignored uncommitted files;
+9. hardener mutation evidence is missing, malformed, stale, incomplete, contains invalid counts/statuses or unjustified survivors. Validation is mandatory regardless of `GAUNTLET_REQUIRE_GATE`, and never reruns mutation testing. See [mutation-evidence.md](mutation-evidence.md) for capture commands, exact scope, waivers and trust limits. Default bundle: `<worktree>/.gauntlet/mutation`; override with `--mutation <bundle>`. Validated bytes are archived under `gates/mutation/<digest>/` and hashed into the audit candidate.
 
 Then the audit: the first call that passes all checks prints `AUDIT_REQUIRED` with the stage's checklist and exits 4. The identical second call queues `NN_<stage>_to_<next>.handoff` (report as body, `gate`/`gate_status` headers when a gate ran), stamps `completed_at` on the inbound handoff, fast-forwards `gauntlet/<slug>`, and prints `HANDOFF:` and `NEXT: … stage <slug> <next>`, or `DONE:` with the review commands when the next receiver is `human`. It also warns when the main checkout changed during the stage, in case someone edited there by mistake.
 
@@ -112,7 +117,7 @@ Every stage prompt carries the same block:
 4. Write the final report to `<worktree>/.gauntlet/report.md`: what the next stage needs, plus anything for the human.
 5. Run the printed `HANDOFF:` command with the stage's gate. Expect `AUDIT_REQUIRED` once: actually re-check the list, fix what it finds, commit, and run the exact same command again.
 
-The gate per stage: `coder` and `cleaner` must pass a gate (the test command; the CRAP gate for the cleaner), `hardener` and `qa` may (mutation runs are long, so the hardener's mutation evidence normally lives in its report and its gate is the module's regular tests), `specifier` has none.
+The gate per stage: `coder` and `cleaner` must pass a gate (tests; CRAP for cleaner); `hardener` must pass regular tests **and** captured mutation-evidence validation; `qa` may supply a gate; `specifier` has none. Hardener `stage` also prints `MUTATION_BASE:` (the original run base) and `MUTATION:` (default bundle path). Mutation prose alone is never sufficient.
 
 ## Retrying and resuming
 

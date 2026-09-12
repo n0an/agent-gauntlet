@@ -7,14 +7,15 @@
 # NOTE: if muter's config schema has drifted, run `muter init` inside the module
 # and merge - treat this file as intent, not gospel.
 #
-# Inner-loop usage (scoped to the story's diff - much faster):
-#   muter --files-to-mutate Sources/<Module>/ChangedFile.swift
+# Verified against Muter v16 source at 7f1f2584 (Configuration/MuterConfiguration.swift).
+# Commit config, then capture from the worktree root (see references/mutation-evidence.md):
+#   python3 scripts/gauntlet/mutation-evidence.py run-muter --base <MUTATION_BASE> --module Modules/<Module>
 # Full-module runs are for scheduled deep passes, not every story.
 
 executable: /usr/bin/swift
 arguments:
   - test
-excludeList:
+exclude:
   - Tests
   - .build
   - Mocks

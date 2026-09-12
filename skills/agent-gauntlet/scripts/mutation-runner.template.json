@@ -1,0 +1,5 @@
+{
+  "include": ["src/*.js", "src/*.jsx", "src/*.ts", "src/*.tsx"],
+  "exclude": ["*.test.*", "*.spec.*", "*/__tests__/*"],
+  "command": ["node", "scripts/gauntlet/stryker-runner.mjs", "{report}", "{scope_file}"]
+}

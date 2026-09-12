@@ -1,10 +1,10 @@
 ---
 name: agent-gauntlet
-description: Multi-stage agent pipeline for feature development with deterministic quality gates - a specifier writes Gherkin acceptance criteria, a coder implements to green tests, a cleaner drives every function under a per-function CRAP threshold, a hardener kills surviving mutants via mutation testing. Use when implementing a user story with verifiable quality, when asked to "run the gauntlet", or when setting up quality gates for agent-written code.
+description: Run the gauntlet, implement verifiable user stories, or set up agent quality gates. A staged pipeline specifies Gherkin, implements to green tests, cleans to a per-function CRAP threshold, and hardens through mutation testing.
 license: MIT
 metadata:
   author: Anton Novoselov
-  version: "0.3"
+  version: "0.4"
 ---
 
 # The Agent Gauntlet
@@ -19,45 +19,45 @@ story ──▶ specifier ──▶ coder ──▶ cleaner ──▶ hardener �
            QA proc       impl       passes      score clean
 ```
 
-Each stage runs in a **fresh context** ("born, do the task, die") and in **its own git worktree** - both deliberate. Handoff artifacts are files, not chat: `features/<slug>.feature` (Gherkin) and `features/<slug>.qa.md` (QA procedure) are the contract, the stage's commits are the payload, and a handoff file under `.gauntlet/runs/<slug>/handoffs/` carries the report to the next stage. A fresh context per stage means no trajectory contamination from the previous stage's struggles; a worktree per stage means the developer's checkout is never touched and every stage boundary is a commit you can diff.
+Each stage runs in a **fresh context** and **its own git worktree**. Only disk artifacts cross stage boundaries: `features/<slug>.feature` and `features/<slug>.qa.md` are the contract; commits are the code; `.gauntlet/runs/<slug>/handoffs/` carries reports. This prevents context contamination, preserves the developer's checkout, and makes each stage's changes diffable.
 
 ## Stage contracts
 
-Run each stage as a separate subagent/session. Full stage prompts live in `stages/` next to this file (`specifier.md`, `coder.md`, `cleaner.md`, `hardener.md`, `qa.md`) - use them as the stage's system prompt, or read them and follow them directly if your harness has no subagents. Summary:
+Run stages as separate sessions using their system prompts in `stages/{specifier,coder,cleaner,hardener,qa}.md`; without subagents, read and follow each directly. Summary:
 
 1. **specifier** - story text → `features/<slug>.feature` (3-7 Given/When/Then scenarios, user-observable only, no implementation terms) + `features/<slug>.qa.md` (numbered manual QA steps). Never writes code.
 2. **coder** - feature file → unit tests + implementation until green. May not edit the feature file; if the spec is unimplementable, it stops and reports. No refactoring of surrounding code.
 3. **cleaner** - changed files → tests or refactors until every function is under the CRAP threshold. Behavior frozen: structure changes only, tests stay green, assertions never weakened.
-4. **hardener** - changed modules → mutation testing scoped to the diff; write/strengthen tests until zero unjustified surviving mutants. Never weakens production code; waivers require one-line justification each.
+4. **hardener** - changed modules → mutation testing until zero unjustified survivors. Never weakens production code. Requires current raw tool evidence plus regular tests; narrow waivers name exact mutant IDs, reasons and reviewers. Follow `references/mutation-evidence.md`.
 5. **qa** (phase 2, optional) - QA procedure → executable UI check with screenshot evidence, PASS/FAIL per scenario.
 
 Pipeline rules: stages run sequentially; a failing stage stops the pipeline (no skipping); stages commit only in their own worktree, nothing is merged or pushed - the run's only output is the branch `gauntlet/<slug>`, which the human reviews.
 
 ## The handoff protocol
 
-`scripts/gauntlet/gauntlet.sh` is the runtime (bash + git, no daemon). Full contract in `references/handoff-protocol.md`; the short version:
+`scripts/gauntlet/gauntlet.sh` is the runtime (Bash 3.2 + git, Python 3.8+ for mutation evidence, no daemon). Full contract in `references/handoff-protocol.md`; the short version:
 
 ```bash
-scripts/gauntlet/gauntlet.sh start <slug> --story story.md [--qa]   # branch gauntlet/<slug> at HEAD, story queued for the specifier
-scripts/gauntlet/gauntlet.sh stage <slug> coder                     # run by the stage: worktree at the inbound commit, prints TASK/WORKTREE/PAYLOAD
-scripts/gauntlet/gauntlet.sh handoff <slug> coder --gate "swift test"   # run by the stage when done
-scripts/gauntlet/gauntlet.sh status <slug>                          # where the run is, what to run next
-scripts/gauntlet/gauntlet.sh finish <slug> [--purge]                # after review: remove worktrees (purge: branch + trail too)
+scripts/gauntlet/gauntlet.sh start <slug> --story story.md [--qa]
+scripts/gauntlet/gauntlet.sh stage <slug> coder
+scripts/gauntlet/gauntlet.sh handoff <slug> coder --gate "swift test"
+scripts/gauntlet/gauntlet.sh status <slug>
+scripts/gauntlet/gauntlet.sh finish <slug> [--purge]
 ```
 
-`handoff` is where the discipline lives. It refuses uncommitted files, commits without the byline `By <stage>.`, a HEAD that does not descend from the inbound commit, a coder that edited `features/`, a missing report, and a failing gate (run inside the worktree, output kept under `gates/`). The first valid call answers `AUDIT_REQUIRED` with the stage's checklist and exits 4; the unchanged second call queues the handoff and fast-forwards the branch. Agents declare "done" too early; the second call is where they look again. Exit codes: 0 ok, 1 refused, 2 setup, 3 `NO_TASK`, 4 `AUDIT_REQUIRED`.
+`handoff` refuses dirty worktrees, missing `By <stage>.` bylines, non-descendant HEADs, coder edits to `features/`, missing reports, red gates, and gate-induced tree changes. Hardener always needs regular tests and valid commit/base/scope-bound mutation evidence. Logs and captures survive `finish`. The first valid call returns `AUDIT_REQUIRED` (4); recheck the checklist, then repeat unchanged to queue and advance the branch. Changes to commit, report, gate or evidence restart audit. Other exits: 0 success, 1 refused, 2 setup, 3 `NO_TASK`.
 
-Every stage prompt tells the agent to begin with `stage`, work only in the printed `WORKTREE:`, use only the printed task payload, commit with the byline, write `<worktree>/.gauntlet/report.md`, and end with `handoff`. An orchestrator only needs to loop: launch the subagent named in `NEXT:`, then `status`.
+Stages begin with `stage`, use only its printed payload, work/commit in `WORKTREE`, write `.gauntlet/report.md`, and end with `handoff`. The orchestrator launches fresh stages named in `NEXT:` and resumes through `status`.
 
 ## The deterministic gates
 
 | Gate | Tool | Stage | Threshold |
 |---|---|---|---|
-| Tests green | `swift test` / project test cmd | coder | 100% pass |
+| Tests green | `swift test` / project test cmd | coder, hardener | 100% pass |
 | CRAP per function | lizard + coverage export, joined by `crap.py` via `crap-gate.sh` | cleaner | 6 (`GAUNTLET_CRAP_THRESHOLD`) |
 | Module line coverage | llvm-cov totals, SPM mode only | cleaner | floor 70% (`GAUNTLET_COV_FLOOR`, 0 disables) |
 | Structure (optional) | SwiftLint `swiftlint-gauntlet.yml`, when installed | cleaner | body 100 lines, nesting 3 |
-| Mutation score | muter, diff-scoped | hardener | zero unjustified survivors |
+| Mutation evidence | `mutation-evidence.py`, raw Muter or standard report JSON | hardener | nonzero results, exact commit/scope, zero unjustified survivors |
 
 CRAP = `complexity^2 * (1 - coverage)^3 + complexity`, per function. At full coverage a function scores exactly its complexity, so a threshold of 6 means "at most six paths, all of them tested". Uncoverage is cubed: complexity 12 at 0% scores 156. That is what makes it a change-risk gate rather than two disconnected numbers - a module-level coverage floor lets an untested complex function hide behind well-covered neighbours; the per-function score does not.
 
@@ -73,12 +73,12 @@ scripts/gauntlet/crap-gate.sh --cobertura build/coverage.xml src   # JaCoCo, .NE
 scripts/gauntlet/crap-gate.sh --xcresult .crap/cov.xcresult Sources  # iOS/macOS APP project
 ```
 
-Mutation stays per stack: Stryker (JS/TS/C#), mutmut (Python), PIT (JVM), cargo-mutants (Rust). Keep the shape: one script, hard exit code, run in a loop until green.
+Mutation validation is language-neutral: Muter v16 capture for Swift, or `run-report` for a committed command producing Mutation Testing Report v1/v2 JSON. A StrykerJS runner is bundled. Other tools need compatible reporters/adapters; being listed is not support. No zero/not-run pass. Read `references/mutation-evidence.md` for setup, source-scope policy and limits.
 
 ## Setup
 
-1. Copy `scripts/` from this skill into the target project as `scripts/gauntlet/` (the gate script expects to live at `<repo-root>/scripts/gauntlet/` and finds `crap.py` next to itself). Add `.crap/` and `.gauntlet/` to `.gitignore` (gate venv and exports; run state and worktrees) and **commit `scripts/gauntlet/`**: stages work in fresh worktrees that contain only committed files, and `start` refuses to run while the gates are untracked. `crap.py` is the scorer from [crap-check](https://github.com/n0an/crap-check), vendored so the gate needs no second skill install; the upstream commit is pinned in its header. Installing crap-check alongside is optional: the cleaner uses its repair loop when present.
-2. Swift/SPM: Xcode or a Linux swift toolchain. Optional: `brew install swiftlint` (structure rules) and `brew install muter-mutation-testing/formulae/muter` (hardener).
+1. Copy this skill's `scripts/` into `<repo>/scripts/gauntlet/`; keep helpers together. Ignore `.crap/` (gate environments/exports) and `.gauntlet/` (run state). **Commit the scripts and ignores** before `start`: fresh worktrees see only committed files. The scorer `crap.py` is vendored from [crap-check](https://github.com/n0an/crap-check), pinned in its header; no second install is needed. With crap-check installed, cleaner can also use its repair loop.
+2. Require Python 3.8+ for mutation evidence. Swift needs its toolchain and Muter v16 (`brew install muter-mutation-testing/formulae/muter`, verify version). Optional: `brew install swiftlint` for structure rules.
 3. Gate a module: `scripts/gauntlet/crap-gate.sh <ModuleName>` runs lizard, `swift test --enable-code-coverage`, `llvm-cov export` (never `--summary-only`, it strips per-function data) and the scorer. Env: `GAUNTLET_MODULES_DIR` (default `Modules`), `GAUNTLET_CRAP_THRESHOLD` (6), `GAUNTLET_COV_FLOOR` (70).
 
 **On an app project, SPM mode cannot run - use `--xcresult`.** `swift test` builds nothing for an app target, and nothing for a package whose dependencies are iOS-only, so there is no profdata for llvm-cov. Such a project tests through the simulator, and its coverage lives in an `.xcresult`:
@@ -91,8 +91,8 @@ xcodebuild test -workspace App.xcworkspace -scheme App \
 scripts/gauntlet/crap-gate.sh --xcresult .crap/cov.xcresult Packages/Networking/Sources
 ```
 
-The src-dirs you pass double as the `xccov` path filter, which matters: `xccov` needs one invocation per file at ~0.7s, so scoping to the sources being gated turns minutes into seconds (measured: 8.5s for a 196-function package inside an 847-file bundle). Override with `GAUNTLET_XCCOV_INCLUDE`. There is no module coverage floor in this mode - an `.xcresult` carries no per-module total - so `GAUNTLET_COV_FLOOR` is ignored and per-function CRAP is the whole gate.
-4. Mutation config: copy `muter.conf.template.yml` into the module as `muter.conf.yml`; inner loop uses `muter --files-to-mutate <changed files>`.
+Source directories also filter `xccov` paths to avoid per-file calls across the whole app; override with `GAUNTLET_XCCOV_INCLUDE`. In `.xcresult` mode `GAUNTLET_COV_FLOOR` is ignored: per-function CRAP is the gate.
+4. Mutation: follow the adapter setup in `references/mutation-evidence.md`. Commit config, source and tests; capture with `mutation-evidence.py run-muter` (Swift) or `run-report` (standard JSON). Both bind to printed `MUTATION_BASE` and HEAD. Then hand off with regular tests; never relabel captures after commits.
 
 Exit codes: 0 passed, 1 something over threshold, 2 could not measure (missing sources, red tests, no coverage export). A function flagged `not in the coverage report` means the test run never loaded that file - a build problem, not a testing gap.
 
