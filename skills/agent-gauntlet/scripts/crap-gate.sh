@@ -14,6 +14,9 @@
 #   GAUNTLET_COV_FLOOR       module line-coverage floor, SPM mode only (default 70, 0 disables)
 #   GAUNTLET_MODULES_DIR     where SPM modules live (default Modules; absolute path allowed)
 #   GAUNTLET_XCCOV_INCLUDE   --xcresult mode: override the path filter (default: the src-dirs)
+#   GAUNTLET_CRAP_WAIVERS    reviewed exceptions (default <repo-root>/crap-waivers.txt, used when
+#                            present): one switch answering one question may stay over the
+#                            threshold at 100% coverage. Format in crap-waivers.py.
 #
 # Use --xcresult for an app project, where SPM mode cannot run: an app target cannot be
 # built by `swift test`, and neither can a package whose dependencies are iOS-only, so
@@ -36,6 +39,8 @@ REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 CRAP_PY="$HERE/crap.py"
 THRESHOLD="${GAUNTLET_CRAP_THRESHOLD:-6}"
 COV_FLOOR="${GAUNTLET_COV_FLOOR:-70}"
+WAIVERS="${GAUNTLET_CRAP_WAIVERS:-$REPO_ROOT/crap-waivers.txt}"
+case "$WAIVERS" in /*) ;; *) WAIVERS="$REPO_ROOT/$WAIVERS" ;; esac
 
 [ -f "$CRAP_PY" ] || { echo "FAIL: $CRAP_PY missing (copy the whole scripts/ folder)"; exit 2; }
 
@@ -45,7 +50,11 @@ lizard_bin() {
   local venv="$REPO_ROOT/.crap/venv"
   if [ ! -x "$venv/bin/lizard" ]; then
     echo "== installing lizard into $venv ==" >&2
-    python3 -m venv "$venv" && "$venv/bin/pip" install -q lizard || { echo "FAIL: could not install lizard"; exit 2; }
+    # pip first: it trusts its own bundled certifi, not the system store.
+    python3 -m venv "$venv" \
+      && "$venv/bin/pip" install -q --upgrade 'pip>=26.2.2' 'certifi>=2026.10.19' \
+      && "$venv/bin/pip" install -q lizard \
+      || { echo "FAIL: could not install lizard"; exit 2; }
   fi
   echo "$venv/bin/lizard"
 }
@@ -61,7 +70,13 @@ run_lizard() {  # run_lizard <out.csv> <dir>...
 score() {  # score <lizard.csv> <--lcov|--cobertura|--coverage|--xcresult> <file> [extra...]
   local lizard_csv="$1" kind="$2" cov="$3"; shift 3
   echo "== CRAP per function (threshold $THRESHOLD) =="
-  python3 "$CRAP_PY" --lizard "$lizard_csv" "$kind" "$cov" --threshold "$THRESHOLD" "$@"
+  if [ -f "$WAIVERS" ]; then
+    echo "waivers: $WAIVERS"
+    python3 "$HERE/crap-waivers.py" --waivers "$WAIVERS" --threshold "$THRESHOLD" -- \
+      "$CRAP_PY" --lizard "$lizard_csv" "$kind" "$cov" "$@"
+  else
+    python3 "$CRAP_PY" --lizard "$lizard_csv" "$kind" "$cov" --threshold "$THRESHOLD" "$@"
+  fi
 }
 
 # --- generic mode: coverage already exported by the project's own tooling --------------

@@ -13,16 +13,19 @@ You are one stage of a run. Start with `scripts/gauntlet/gauntlet.sh stage <slug
 
 Input: the `features/<story-slug>.feature` file named in the payload (and its `.qa.md` sibling for context).
 
-1. Read the feature file. Identify which module/package owns the behavior; prefer putting logic in small testable modules, not in app-level glue. Read the module's existing code and tests to match conventions. Build and test commands live in the project's AGENTS.md / CLAUDE.md / README - use those, don't invent your own.
-2. Write unit tests that encode the scenarios' logic (the parts testable without UI), then the implementation. You may write a function first and its test right after - no strict TDD choreography required. What is required: **every scenario's logic ends up covered by at least one test**, and tests assert behavior, not implementation details.
-3. If the project has an acceptance/integration suite, extend it in its existing style when the story spans modules.
-4. Run the tests and iterate until green, using the project's fastest test loop (per-module `swift test`, `npm test -w <pkg>`, `pytest <path>`, etc.).
+1. Read the feature file. Identify which module/package owns the behavior. Read the module's existing code and tests to match conventions. Build and test commands live in the project's AGENTS.md / CLAUDE.md / README - use those, don't invent your own.
+2. Get the data shape right before the logic: model the new domain values so illegal states cannot be written, check outside data once where it enters, and keep the decisions in pure functions inside host-testable modules. Code that needs a UI, a device or a simulator stays a thin adapter with no decisions in it.
+3. Test first, one scenario at a time: write a focused unit test that would fail for a plausible wrong implementation, run it, and see it fail for the reason you expect. Then write the smallest code that makes it pass. Next scenario. **Every scenario ends up with at least one such test**, named after the scenario's number.
+4. If the project has an acceptance/integration suite, extend it in its existing style when the story spans modules. It does not replace the unit tests.
+5. Run the tests and iterate until green, using the project's fastest test loop (per-module `swift test`, `npm test -w <pkg>`, `pytest <path>`, etc.).
 
 ## Rules
 
 - Never edit `features/*.feature` or `*.qa.md` - those are your contract. If a scenario is impossible as written, stop and report why instead of silently reinterpreting it.
-- Do not refactor surrounding code you didn't need to touch - that's the cleaner's job.
+- A test calls the code the way its user does and checks what that user would see. If it would still pass when every function returned nothing, delete it. If an honest test is impractical, write none and say so in the report; do not write a weak one.
+- Fix causes, not symptoms: a guard that only hides a crash is not a fix.
+- Do not refactor surrounding code you didn't need to touch - that's the cleaner's job. If the story does not fit the current design, do not bolt it on: implement the smallest honest version and report what the design would look like if the requirement had been there from the start.
 - Follow the project's language/concurrency conventions and any repo skills or style docs.
 - No new third-party dependencies without flagging it in your report.
 - Commit only in your worktree, never push.
-- Your report (and final reply) must list: files changed, test command(s) you ran, and the passing test output summary (counts). If anything is red or skipped, say so explicitly.
+- Your report (and final reply) must list: files changed, per scenario the test that covers it and the failure you saw before the code existed, test command(s) you ran, the passing test output summary (counts), and a short decision log (each non-obvious choice and why). If anything is red or skipped, say so explicitly.

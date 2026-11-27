@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # The gauntlet runtime: one git worktree per stage, durable handoff files between them.
 #
-#   gauntlet.sh start   <slug> [--story <file>|-] [--base <ref>] [--stages a,b,c] [--qa]
+#   gauntlet.sh start   <slug> [--story <file>|-] [--base <ref>] [--stages a,b,c]
+#                              [--architect] [--qa] [--approve-spec]
 #   gauntlet.sh stage   <slug> <stage> [--retry]
 #   gauntlet.sh handoff <slug> <stage> [--gate "<cmd>"] [--report <file>] [--mutation <bundle>]
+#   gauntlet.sh approve <slug>
+#   gauntlet.sh reject  <slug> --note <file>|-
 #   gauntlet.sh status  <slug>
 #   gauntlet.sh finish  <slug> [--force] [--purge]
 #   gauntlet.sh list
@@ -15,9 +18,11 @@
 # writes its report, and calls `handoff`, which refuses anything uncommitted, runs
 # the stage's gate, demands one audit pass, then fast-forwards the branch and queues
 # the next handoff. The last stage hands off to `human`: nothing ever touches the
-# developer's own checkout, and nothing is pushed.
+# developer's own checkout, and nothing is pushed. With --approve-spec the spec
+# waits for a human `approve` (or `reject --note`) before the coder may start.
 #
-# Exit codes: 0 ok, 1 refused, 2 usage/setup error, 3 NO_TASK, 4 AUDIT_REQUIRED.
+# Exit codes: 0 ok, 1 refused, 2 usage/setup error, 3 NO_TASK, 4 AUDIT_REQUIRED,
+# 5 AWAITING_APPROVAL.
 # Portable: bash 3.2+, git 2.31+, coreutils; hardener evidence needs Python 3.8+.
 
 set -uo pipefail
@@ -25,7 +30,9 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SELF="$HERE/$(basename "$0")"
 DEFAULT_STAGES="specifier,coder,cleaner,hardener"
-REQUIRE_GATE="${GAUNTLET_REQUIRE_GATE:-coder,cleaner,hardener}"
+REQUIRE_GATE="${GAUNTLET_REQUIRE_GATE:-coder,cleaner,architect,hardener}"
+# A stage whose gate fails this many times in a row is told to attack its premise.
+PREMISE_AFTER="${GAUNTLET_PREMISE_AFTER:-2}"
 
 # ---- helpers -----------------------------------------------------------------
 
@@ -97,19 +104,29 @@ main_status_hash() { git -C "$MAIN" status --porcelain 2>/dev/null | sha256; }
 
 cmd_start() {
   local slug="${1:-}"; shift || true
-  [ -n "$slug" ] || die "usage: gauntlet.sh start <slug> [--story <file>|-] [--base <ref>] [--stages a,b,c] [--qa]"
-  local story="" base="HEAD" stages="$DEFAULT_STAGES" qa=0 allow_untracked=0
+  [ -n "$slug" ] || die "usage: gauntlet.sh start <slug> [--story <file>|-] [--base <ref>] [--stages a,b,c] [--architect] [--qa] [--approve-spec]"
+  local story="" base="HEAD" stages="$DEFAULT_STAGES" qa=0 architect=0 approve_spec=0 allow_untracked=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --story)  story="$2"; shift 2 ;;
       --base)   base="$2"; shift 2 ;;
       --stages) stages="$2"; shift 2 ;;
       --qa)     qa=1; shift ;;
+      --architect) architect=1; shift ;;
+      --approve-spec) approve_spec=1; shift ;;
       --allow-untracked-gates) allow_untracked=1; shift ;;
       *) die "unknown option: $1" ;;
     esac
   done
+  if [ "$architect" = 1 ]; then
+    # The architect reviews structure after the cleaner and before mutation hardening.
+    echo ",$stages," | grep -q ",cleaner," || die "--architect goes after the cleaner; this run has no cleaner (name it in --stages instead)"
+    echo ",$stages," | grep -q ",architect," || stages="$(echo ",$stages," | sed 's/,cleaner,/,cleaner,architect,/; s/^,//; s/,$//')"
+  fi
   [ "$qa" = 1 ] && stages="$stages,qa"
+  if [ "$approve_spec" = 1 ]; then
+    echo ",$stages," | grep -q ",specifier," || die "--approve-spec needs a specifier stage"
+  fi
 
   echo "$slug" | grep -Eq '^[a-z0-9][a-z0-9-]*$' \
     || die "slug must be lowercase letters, digits and hyphens (no underscores): '$slug'"
@@ -155,6 +172,7 @@ slug=$slug
 base_commit=$base_sha
 base_branch=$base_branch
 stages=$stages
+approve_spec=$approve_spec
 created_at=$(now)
 main_status_hash=$(main_status_hash)
 EOF
@@ -176,6 +194,7 @@ EOF
   echo "BRANCH: $(branch_of "$slug")"
   echo "BASE: $base_sha ($base_branch)"
   echo "STAGES: $stages"
+  [ "$approve_spec" = 1 ] && echo "APPROVAL: the spec waits for a human approve before the next stage starts"
   echo "NEXT: $SELF stage $slug $first"
 }
 
@@ -194,6 +213,12 @@ cmd_stage() {
   if [ -n "$(header "$inbound" completed_at)" ] && [ "$retry" = 0 ]; then
     echo "NO_TASK: '$stage' already completed $(basename "$inbound") (use --retry to redo it)"; exit 3
   fi
+  if [ "$(header "$inbound" approval)" = pending ]; then
+    echo "AWAITING_APPROVAL: $(basename "$inbound") waits for a human decision"
+    echo "  approve: $SELF approve $slug"
+    echo "  reject:  $SELF reject $slug --note <file>|-"
+    exit 5
+  fi
   local commit; commit="$(header "$inbound" commit)"
   local wt; wt="$(wt_of "$slug" "$stage")"
   local mode=TASK
@@ -206,7 +231,7 @@ cmd_stage() {
       [ -n "$old" ] && git -C "$MAIN" update-ref "refs/gauntlet/$slug/$stage/attempt-$n" "$old"
       git -C "$MAIN" worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"
       git -C "$MAIN" worktree prune
-      rm -f "$(run_dir "$slug")/audit_pending/$stage"
+      rm -f "$(run_dir "$slug")/audit_pending/$stage" "$(run_dir "$slug")/gate_failures/$stage"
       [ -n "$(header "$inbound" completed_at)" ] && set_header "$inbound" completed_at ""
       echo "RETRY: previous attempt saved as refs/gauntlet/$slug/$stage/attempt-$n"
     else
@@ -226,6 +251,7 @@ cmd_stage() {
   echo "COMMIT: $commit"
   echo "WORKTREE: $wt"
   echo "REPORT: $wt/.gauntlet/report.md"
+  echo "RUN_BASE: $(conf_get "$slug" base_commit)"
   if [ "$stage" = hardener ]; then
     echo "MUTATION_BASE: $(conf_get "$slug" base_commit)"
     echo "MUTATION: $wt/.gauntlet/mutation"
@@ -241,25 +267,34 @@ audit_checklist() {
   case "$1" in
     specifier) cat <<'EOF'
   - Every scenario is user-observable: no class names, no "state is updated".
-  - 3-7 scenarios covering happy path, key edge cases, error states; both files exist.
-  - Assumptions are written as comments at the top of the .feature file.
+  - 3-7 numbered scenarios covering happy path, key edge cases, error states; both files exist.
+  - Assumptions are written as comments at the top of the .feature file; open questions are in the report.
 EOF
     ;;
     coder) cat <<'EOF'
-  - Every scenario's logic is covered by at least one test that asserts behavior.
+  - Every scenario has a test that you saw fail before the code existed, for the reason you expected.
+  - No test would still pass if every function returned nothing; tests assert behavior, not structure.
   - The tests are green in THIS worktree, with the command recorded in the report.
   - features/ is untouched; anything unimplementable is reported, not reinterpreted.
 EOF
     ;;
     cleaner) cat <<'EOF'
-  - The gate passes and the tests are green; no assertion was weakened or deleted.
+  - The CRAP and DRY gates pass and the tests are green; no assertion was weakened or deleted.
   - Behavior is unchanged: every edit is structural; wanted behavior changes are reported.
+  - Every new CRAP waiver is one switch answering one question, at full coverage, with its reason in the report.
   - Nothing outside the diff was touched except what the refactor forced.
+EOF
+    ;;
+    architect) cat <<'EOF'
+  - Dependencies point from IO-near code toward policy; no new cycle, no framework type in core.
+  - No adapter re-answers a domain question that a core module already answers.
+  - Behavior is unchanged, the tests and the CRAP and DRY gates are green, and every move is in the report.
 EOF
     ;;
     hardener) cat <<'EOF'
   - Zero unjustified survivors in the diff scope; every waiver has a one-line reason.
-  - Production code was never weakened to kill a mutant; design findings are reported.
+  - Production code was never weakened to kill a mutant; only unreachable code was deleted, and the report says so.
+  - Design findings are reported.
   - The module's regular tests are still green.
 EOF
     ;;
@@ -270,6 +305,18 @@ EOF
     ;;
     *) echo "  - Every requirement in the inbound payload maps to work and to verification evidence." ;;
   esac
+}
+
+attack_the_premise() {  # attack_the_premise <stage> <failures>
+  cat <<EOF
+ATTACK_THE_PREMISE: the gate failed for '$1' $2 times in a row.
+  Stop fixing symptoms. Before the next change:
+  - Write in one sentence the premise your last fixes shared (where the fault is,
+    what the test or the data must look like).
+  - Check that premise against the code and the gate output, not against your last fix.
+  - If it is wrong, back those fixes out (git revert) instead of stacking another one,
+    then fix the cause. Put the premise and the decision in the report.
+EOF
 }
 
 cmd_handoff() {
@@ -349,12 +396,18 @@ cmd_handoff() {
     local log="$dir/gates/${seq}_$stage.log"
     ( cd "$wt" && bash -c "$gate" ) > "$log" 2>&1
     local rc=$?
+    local fails="$dir/gate_failures/$stage"
     if [ "$rc" != 0 ]; then
+      mkdir -p "$dir/gate_failures"
+      local n=$(( $(cat "$fails" 2>/dev/null || echo 0) + 1 ))
+      echo "$n" > "$fails"
       echo "GATE FAILED (exit $rc): $gate" >&2
       tail -25 "$log" | sed 's/^/    /' >&2
       echo "full output: $log" >&2
+      [ "$n" -ge "$PREMISE_AFTER" ] && attack_the_premise "$stage" "$n" >&2
       exit 1
     fi
+    rm -f "$fails"
     gate_status=pass
   fi
 
@@ -391,6 +444,8 @@ cmd_handoff() {
 
   # 9. Queue the handoff, complete the inbound, advance the branch.
   local f="$dir/handoffs/${seq}_${stage}_to_${next}.handoff"
+  local approval=""
+  [ "$stage" = specifier ] && [ "$next" != human ] && [ "$(conf_get "$slug" approve_spec)" = 1 ] && approval=pending
   {
     echo "id: $(stamp)_${seq}_from_$stage"
     echo "from: $stage"
@@ -405,6 +460,7 @@ cmd_handoff() {
       echo "mutation_sha256: $mutation_hash"
       echo "mutation_evidence: gates/mutation/$mutation_hash"
     fi
+    [ -n "$approval" ] && echo "approval: $approval"
     echo
     cat "$report"
   } > "$f.tmp" && mv "$f.tmp" "$f"
@@ -420,9 +476,62 @@ cmd_handoff() {
     echo "  git diff $base0..$(branch_of "$slug")"
     echo "  per-stage diffs: $SELF status $slug"
     echo "  cleanup after review: $SELF finish $slug"
+  elif [ -n "$approval" ]; then
+    echo "AWAITING_APPROVAL: a human reviews the spec before '$next' starts"
+    git -C "$wt" diff --name-only "$base" "$head" -- features/ | sed "s|^|  $wt/|"
+    echo "  approve: $SELF approve $slug"
+    echo "  reject:  $SELF reject $slug --note <file>|-   (the feedback reaches the $stage)"
   else
     echo "NEXT: $SELF stage $slug $next"
   fi
+}
+
+# ---- approve / reject ----------------------------------------------------------
+
+pending_approval() {  # the handoff waiting for a human decision, if any
+  local f; for f in "$(run_dir "$1")"/handoffs/*.handoff; do
+    [ -f "$f" ] && [ "$(header "$f" approval)" = pending ] && { echo "$f"; return; }
+  done
+}
+
+cmd_approve() {
+  local slug="${1:-}"; [ -n "$slug" ] || die "usage: gauntlet.sh approve <slug>"
+  require_run "$slug"
+  local f; f="$(pending_approval "$slug")"
+  [ -n "$f" ] || die "nothing in run '$slug' is awaiting approval"
+  set_header "$f" approval approved
+  set_header "$f" approved_at "$(now)"
+  echo "APPROVED: $(basename "$f")"
+  echo "NEXT: $SELF stage $slug $(header "$f" to)"
+}
+
+cmd_reject() {
+  local slug="${1:-}"; shift || true
+  [ -n "$slug" ] || die "usage: gauntlet.sh reject <slug> --note <file>|-"
+  local note=""
+  while [ $# -gt 0 ]; do case "$1" in --note) note="$2"; shift 2 ;; *) die "unknown option: $1" ;; esac; done
+  require_run "$slug"
+  local f; f="$(pending_approval "$slug")"
+  [ -n "$f" ] || die "nothing in run '$slug' is awaiting approval"
+  local text=""
+  if [ "$note" = "-" ]; then text="$(cat)"
+  elif [ -n "$note" ]; then [ -f "$note" ] || die "note file not found: $note"; text="$(cat "$note")"
+  fi
+  [ -n "$text" ] || die "a rejection needs feedback: --note <file> or --note - (stdin)"
+  local dir; dir="$(run_dir "$slug")"
+  local author; author="$(header "$f" from)"
+  local inbound; inbound="$(inbound_of "$slug" "$author")"
+  local accepted; accepted="$(header "$f" base)"
+  # The rejected handoff leaves the chain; the author gets its task back, with the feedback,
+  # and the branch goes back to the last commit a human did not reject.
+  mkdir -p "$dir/handoffs/rejected"
+  mv "$f" "$dir/handoffs/rejected/$(basename "$f" .handoff).$(stamp).handoff"
+  set_header "$inbound" completed_at ""
+  printf '\n## Review feedback (%s)\n\n%s\n' "$(now)" "$text" >> "$inbound"
+  rm -f "$dir/audit_pending/$author"
+  git -C "$MAIN" branch -f "$(branch_of "$slug")" "$accepted" >/dev/null || die "cannot reset $(branch_of "$slug") to $accepted"
+  echo "REJECTED: the feedback was appended to $(basename "$inbound")"
+  echo "NEXT: $SELF stage $slug $author   (resumes in its worktree)"
 }
 
 # ---- status ------------------------------------------------------------------
@@ -435,13 +544,14 @@ cmd_status() {
   local br; br="$(branch_of "$slug")"
   local head; head="$(git -C "$MAIN" rev-parse --short "$br" 2>/dev/null || echo '(branch gone)')"
   echo "RUN: $slug   base ${base:0:10}   branch $br @ $head   stages $(conf_get "$slug" stages)"
-  local f next="" inproc=""
+  local f next="" inproc="" awaiting=0
   for f in "$dir"/handoffs/*.handoff; do
     [ -f "$f" ] || continue
     local from to c d done_at state
     from="$(header "$f" from)"; to="$(header "$f" to)"; c="$(header "$f" commit)"
     d="$(header "$f" dequeued_at)"; done_at="$(header "$f" completed_at)"
     if [ -n "$done_at" ]; then state="completed $done_at"
+    elif [ "$(header "$f" approval)" = pending ]; then state="awaiting approval"; awaiting=1
     elif [ -n "$d" ]; then state="in process since $d"; inproc="$to"
     elif [ "$to" = human ]; then state="awaiting review"
     else state="queued"; next="$to"; fi
@@ -454,7 +564,8 @@ cmd_status() {
     local st; st="$(git -C "$w" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
     echo "  worktree $(basename "$w"): $(git -C "$w" rev-parse --short HEAD 2>/dev/null)  ($st uncommitted)"
   done
-  if [ -n "$inproc" ]; then echo "NEXT: $SELF handoff $slug $inproc   (stage '$inproc' is in process)"
+  if [ "$awaiting" = 1 ]; then echo "NEXT: a human reviews the spec: $SELF approve $slug, or $SELF reject $slug --note -"
+  elif [ -n "$inproc" ]; then echo "NEXT: $SELF handoff $slug $inproc   (stage '$inproc' is in process)"
   elif [ -n "$next" ]; then echo "NEXT: $SELF stage $slug $next"
   else echo "NEXT: review and $SELF finish $slug"; fi
 }
@@ -498,8 +609,10 @@ case "${1:-}" in
   start)   shift; cmd_start "$@" ;;
   stage)   shift; cmd_stage "$@" ;;
   handoff) shift; cmd_handoff "$@" ;;
+  approve) shift; cmd_approve "$@" ;;
+  reject)  shift; cmd_reject "$@" ;;
   status)  shift; cmd_status "$@" ;;
   finish)  shift; cmd_finish "$@" ;;
   list)    cmd_list ;;
-  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 2 ;;
 esac

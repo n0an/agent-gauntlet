@@ -359,6 +359,100 @@ class GauntletRepo(unittest.TestCase):
         self.assertFalse(Path(wt, "features/demo.feature").exists())
         self.assertEqual(git(wt, "rev-parse", "HEAD").stdout.strip(), self.base)
 
+    # -- architect, approval, premise (0.5.0) -------------------------------------------
+
+    def test_architect_goes_after_cleaner_and_needs_a_gate(self):
+        out = self.run_g("start", "arch", "--story", "-", "--architect", "--qa", stdin="x").stdout
+        self.assertEqual(self.field(out, "STAGES"), "specifier,coder,cleaner,architect,hardener,qa")
+        p = self.run_g("start", "noclean", "--story", "-", "--stages", "coder", "--architect", stdin="x", check=False)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("after the cleaner", p.stderr)
+        self.start(stages="architect")
+        wt = self.field(self.run_g("stage", "demo", "architect").stdout, "WORKTREE")
+        self.report(wt)
+        p = self.handoff("demo", "architect")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("must hand off with a gate", p.stderr)
+        p = self.handoff("demo", "architect", "--gate", "true")
+        self.assertEqual(p.returncode, 4)
+        self.assertIn("IO-near", p.stdout)  # architect checklist
+
+    def test_stage_prints_run_base(self):
+        self.start()
+        out = self.run_g("stage", "demo", "specifier").stdout
+        self.assertEqual(self.field(out, "RUN_BASE"), self.base)
+
+    def test_approve_spec_waits_for_a_human(self):
+        out = self.run_g("start", "demo", "--story", "-", "--stages", "specifier,coder", "--approve-spec", stdin="story").stdout
+        self.assertIn("APPROVAL:", out)
+        wt = self.field(self.run_g("stage", "demo", "specifier").stdout, "WORKTREE")
+        c1 = self.commit_in(wt, "features/demo.feature", "Feature: demo\n", "spec By specifier.")
+        self.report(wt, "spec v1\n")
+        out = self.handoff_twice("demo", "specifier").stdout
+        self.assertIn("AWAITING_APPROVAL", out)
+        self.assertIn("features/demo.feature", out)
+        self.assertNotIn("NEXT:", out)
+        h = self.repo / ".gauntlet/runs/demo/handoffs/01_specifier_to_coder.handoff"
+        self.assertIn("approval: pending", h.read_text())
+        p = self.run_g("stage", "demo", "coder", check=False)
+        self.assertEqual(p.returncode, 5)
+        self.assertIn("AWAITING_APPROVAL", p.stdout)
+        st = self.run_g("status", "demo").stdout
+        self.assertIn("awaiting approval", st)
+        self.assertIn("approve demo", st)
+        self.assertEqual(git(self.repo, "rev-parse", "gauntlet/demo").stdout.strip(), c1)
+        # reject: feedback reaches the specifier, the branch goes back, the handoff leaves the chain
+        p = self.run_g("reject", "demo", check=False)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("needs feedback", p.stderr)
+        out = self.run_g("reject", "demo", "--note", "-", stdin="Cover the empty list.").stdout
+        self.assertIn("REJECTED", out)
+        self.assertFalse(h.exists())
+        self.assertEqual(len(list((self.repo / ".gauntlet/runs/demo/handoffs/rejected").glob("*.handoff"))), 1)
+        self.assertEqual(git(self.repo, "rev-parse", "gauntlet/demo").stdout.strip(), self.base)
+        out = self.run_g("stage", "demo", "specifier").stdout
+        self.assertTrue(out.startswith("RESUME:"))
+        payload = out.split("PAYLOAD:")[1]
+        self.assertIn("story", payload)
+        self.assertIn("## Review feedback", payload)
+        self.assertIn("Cover the empty list.", payload)
+        c2 = self.commit_in(wt, "features/demo.feature", "Feature: demo\n# empty list\n", "spec v2 By specifier.")
+        self.report(wt, "spec v2\n")
+        self.assertIn("AWAITING_APPROVAL", self.handoff_twice("demo", "specifier").stdout)
+        self.assertIn("spec v2", h.read_text())
+        # approve: the coder may start from the approved commit
+        out = self.run_g("approve", "demo").stdout
+        self.assertIn("NEXT:", out)
+        self.assertIn("approval: approved", h.read_text())
+        self.assertIn("approved_at: ", h.read_text())
+        out = self.run_g("stage", "demo", "coder").stdout
+        self.assertEqual(self.field(out, "COMMIT"), c2)
+        p = self.run_g("approve", "demo", check=False)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("nothing", p.stderr)
+
+    def test_approve_spec_needs_a_specifier(self):
+        p = self.run_g("start", "x", "--story", "-", "--stages", "coder", "--approve-spec", stdin="s", check=False)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("specifier", p.stderr)
+
+    def test_repeated_gate_failure_asks_to_attack_the_premise(self):
+        self.start(stages="coder")
+        wt = self.field(self.run_g("stage", "demo", "coder").stdout, "WORKTREE")
+        self.commit_in(wt, "src/a.txt", "a\n", "impl By coder.")
+        self.report(wt)
+        first = self.handoff("demo", "coder", "--gate", "false")
+        self.assertEqual(first.returncode, 1)
+        self.assertNotIn("ATTACK_THE_PREMISE", first.stderr)
+        second = self.handoff("demo", "coder", "--gate", "false")
+        self.assertEqual(second.returncode, 1)
+        self.assertIn("ATTACK_THE_PREMISE", second.stderr)
+        self.assertIn("2 times in a row", second.stderr)
+        # a pass resets the streak
+        self.assertEqual(self.handoff("demo", "coder", "--gate", "true").returncode, 4)
+        again = self.handoff("demo", "coder", "--gate", "false")
+        self.assertNotIn("ATTACK_THE_PREMISE", again.stderr)
+
     def test_finish_refuses_dirty_worktree_without_force(self):
         self.start(stages="specifier")
         wt = self.field(self.run_g("stage", "demo", "specifier").stdout, "WORKTREE")
